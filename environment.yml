@@ -1,0 +1,42 @@
+# The environment of SkewerJAX-fake_spectra (Python 3.11, JAX 0.6.2 with the CUDA 12 plugin: the versions the stored
+# results were measured with, skewerjax_fs/versions.py). It installs fake_spectra from the git submodule
+# external/fake_spectra (built with a C++ compiler and OpenMP), SkewerJAX-core from ../SkewerJAX-core (next to this
+# repository) and this repository, both editable. `bash scripts/install.sh` fetches both and creates it; by hand, from the
+# repository root:
+#
+#   git submodule update --init --recursive             # fake_spectra at its validated commit, with its CLOUDY tables
+#   git clone <SkewerJAX-core url> ../SkewerJAX-core     # when not there already
+#   conda env create -f environment.yml
+#   conda activate sjx-fs
+#   python -m ipykernel install --user --name sjx-fs --display-name sjx-fs
+#   python tests/check.py                               # the installation and its versions
+#
+# JAX runs on the CPU unless JAX_PLATFORMS=cuda,cpu; the GPU is needed by the skewerjax_gpu runs only.
+name: sjx-fs
+channels:
+  - conda-forge
+dependencies:
+  - python=3.11
+  - pip
+  - pip:
+      - jax[cuda12]==0.6.2
+      - jaxlib==0.6.2
+      - numpy==1.26.4
+      - scipy==1.16.3
+      - h5py==3.15.1
+      - matplotlib==3.10.8
+      - diffrax==0.7.0
+      - equinox==0.13.2
+      - exojax==2.2.2
+      - numba==0.68.1
+      - nvidia-ml-py==13.615.71              # NVML: the GPU memory of a run
+      - jupyter==1.1.1
+      - ipykernel==7.4.0
+      - nbconvert==7.17.2
+      - nbformat==5.11.1
+      - ruff==0.17.3
+      - pre-commit==4.7.0
+      - nbstripout==0.9.1
+      - ./external/fake_spectra             # the git submodule (upstream fake_spectra at ff5844d), built with OpenMP
+      - -e ../SkewerJAX-core
+      - -e .

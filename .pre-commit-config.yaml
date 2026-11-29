@@ -1,0 +1,34 @@
+# pre-commit hooks: once per clone `pre-commit install`; on every file `pre-commit run --all-files` (what CI runs).
+#
+# The records of results/ are left as they are (compact JSON written by scripts/run_scaling.py, up to ~1.2 MB each:
+# their bytes are the results), so every hook skips them.
+exclude: ^results/
+repos:
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v6.0.0
+    hooks:
+      - id: check-added-large-files   # outputs, snapshots, figures stay outside git
+        args: [--maxkb=1024, --enforce-all]
+      - id: check-yaml                # the workflow, environment.yml, this file
+      - id: check-toml                # pyproject.toml
+      - id: check-json
+      - id: end-of-file-fixer
+      - id: trailing-whitespace
+        args: [--markdown-linebreak-ext=md]
+      - id: mixed-line-ending
+        args: [--fix=lf]
+      - id: check-merge-conflict
+      - id: check-executables-have-shebangs
+      - id: check-shebang-scripts-are-executable
+      - id: debug-statements
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.17.3                      # the ruff of environment.yml
+    hooks:
+      - id: ruff-check                # lint (pyproject.toml [tool.ruff]); the notebooks are excluded there
+        args: [--fix]
+      - id: ruff-format
+  - repo: https://github.com/kynan/nbstripout
+    rev: 0.9.1
+    hooks:
+      - id: nbstripout                # the notebooks are committed with their outputs cleared
+        args: [--keep-id]

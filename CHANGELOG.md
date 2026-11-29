@@ -1,0 +1,124 @@
+# Changelog
+
+## Unreleased
+
+- The repository reduced to its purpose: launching the scaling runs (`scripts/run_scaling.py`) and showing the
+  comparison in notebooks 1-4. No computed number changes, and the records are written as before.
+  - Removed the code that only the earlier notebooks 12-16 used: `skewerjax_fs.scaling` (the presets, the cost model,
+    block C2, `measure_points`), `memory` (the memory benchmark's blocks, `gap_table`, `peak_components`), `benchmark`
+    (`StageTimer`, `run_worker`) and `worker`; 25 figures of `plotting` (`plot_stage_*`, `plot_scaling_block`,
+    `plot_code_comparison`, `plot_cost_model`, `plot_cpu_profile`, `plot_memory_*`, `plot_flux_checks` and their
+    styles); `pixels.convergence`; `sweeps.sweep1_side_max`; `docs/performance.md`, which described the earlier study.
+  - New `skewerjax_fs.measure`: what the runs still used from those modules, copied unchanged (the page cache, the
+    memory sampler, the machine, the worker's environment and record, `fit_slope`). `sweeps._fake_spectra` is now
+    `run_fake_spectra`. The pipeline's fake_spectra node points to `sweeps.run_fake_spectra` and
+    `pixels.run_fake_spectra_grids`.
+  - New `skewerjax_fs.versions`: the versions the stored results were measured with (`VALIDATED`: fake_spectra 2.3.0
+    at `ff5844d`, SkewerJAX-core at `89e8624`, the packages of `environment.yml`) and `compare`, the installed ones
+    against them. `code_versions` moved there from `sweeps`. `scripts/run_scaling.py` warns before it starts when they
+    differ. Its default `--logs` is `logs/scaling/` (git-ignored).
+  - Tests: the pytest suite was removed. `tests/check.py` checks the installation: the imports, fake_spectra's
+    OpenMP build, the versions against `VALIDATED` (warnings, `--strict` failures), and the matched mode against
+    fake_spectra on 4 x 4 TNG50-4 skewers. CI runs the pre-commit hooks, the installation as documented and
+    `check.py`.
+  - README rewritten (installation, verification, how to run and resume the scaling runs, the notebooks, the
+    results). `pyproject.toml`: no pytest configuration, `psutil` and `ipympl` dropped; `environment.yml` likewise.
+    `.pre-commit-config.yaml` as SkewerJAX-core's (file checks, ruff, nbstripout), skipping `results/`. The code is
+    `ruff format`ted.
+  - Notebooks: their kernelspec name is `sjx-fs` (it was `python3`). Notebook 1 no longer cites the removed tests or
+    the old notebook 12.
+- The repository under git (first commit). fake_spectra is a git submodule, `external/fake_spectra`, pinned at the
+  validated commit `ff5844d` (with its own submodule, the CLOUDY tables), instead of a git-ignored clone made by hand.
+  New `scripts/install.sh`: the whole installation in one command (the submodule, SkewerJAX-core cloned next to this
+  repository when missing, the conda environment, the kernel, `tests/check.py`). CI installs with it; SkewerJAX-core
+  being private, that job reads it with the secret `SKEWERJAX_CORE_TOKEN` and is skipped with a warning without it.
+  `versions._git` reports no commit for a folder that is not a checkout (an uninitialised submodule gave this
+  repository's commit). `results/scaling_archive/` (the 99 Lya-only records of 2026-11-27) is not part of the
+  repository; notebooks 3 and 4 still quote what Si III costs from them.
+- The scaling sweeps rerun with two lines, Lya and Si III 1206 (`sweeps.FS_LINES`, `LINE_IDS`: fake_spectra's
+  `get_tau` once per line, SkewerJAX one `LineBundle` of both, Lya the reference), up to $1024^2$ skewers: `SIDES`
+  2 ... 1024, `SIDES2` = (512, 1024); run configs carry `lines`; 126 runs, every one finished. The records of the Lya-only
+  runs (2026-11-27, n <= 512) are archived in `results/scaling_archive/lya_only_n512_2026-11-27/`. Notebooks 3 and 4:
+  the setups (the two lines and what the second costs each code), the sweeps (sweep 2 shown at $1024^2$, with a table
+  at $512^2$: one new table cell in each), the pipeline paragraph, the stages' table, and every "Reading" and "Summary"
+  cell rewritten for these runs. Figures: fake_spectra's "output" stage relabelled "tau to the output, Si III's ion
+  fraction" (the rest of `get_tau`, which now holds Si III's ion fraction from its Cloudy table; `sweeps` docstring too),
+  and the room below the curves of `plot_sweep_memory_scaling` (f) scaled with their span (its legend covered the
+  smallest outputs); no number changes. `tests/test_sweeps.py`, `scripts/run_scaling.py`'s docstring and README updated.
+- The scaling sweeps rerun with SkewerJAX-core's leaner stream route (its CHANGELOG, 2026-11-27: the reach test keeps
+  no (cell, skewer) pairs, a store of 32 bytes per cell, the contributions from the crossed cells only, 4 host threads
+  with a GPU engine; tau unchanged), up to $512^2$ skewers: `sweeps.SIDES` 2 ... 512, `SIDES2` = (512,).
+  `memory.peak_components`: the tiles' estimate with `stream.PREP_WORKERS` and the new per-tile arrays.
+  Notebooks 3 and 4: the sweeps' description, the pipeline paragraph, the "Reading" and "Summary" cells rewritten for
+  these runs (means over the three axes, what changed against the runs of 2026-11-26). Figures: the legends of
+  `plot_sweep_memory_scaling` (a)-(c), (f) in the lower corner with room below the curves (they covered curves), and
+  more room below the curves in (a)-(c) of `plot_sweep_scaling` and `plot_sweep_cpu`; no number changes.
+- Notebooks `3_scaling_test_time` and `4_scaling_test_mem` (were `14_comparison_fake_spectra_scaling` and
+  `16_comparison_fake_spectra_memory`), rewritten for SkewerJAX-core's stream route: the time and the memory of every stage
+  of fake_spectra (default options, its version recorded) and of SkewerJAX's default stream mode on the CPU and the GPU
+  (with fake_spectra's single-epoch box: `a_eff`, the linear Hubble flow, the velocity period), Lya on 3 km/s pixels,
+  against the number of skewers (TNG50-2, $2^2$ to $512^2$) and the simulation (TNG50-4, -3, -2). The runs are no
+  longer made by the notebooks: `scripts/run_scaling.py` launches them (resumable, one fresh process per run, a memory
+  guard) and stores one record per run in `results/scaling/`; the notebooks read them. New module `skewerjax_fs.sweeps`
+  (one run, timed and sampled at once; the records' stages), the figures `plotting.plot_sweep_stages`,
+  `plot_sweep_scaling`, `plot_sweep_fine`, `plot_sweep_timelines`, `plot_sweep_memory_stages`,
+  `plot_sweep_memory_scaling`, and their tests (`tests/test_sweeps.py`).
+- Notebook 3 revised: sweep 1 shown from $16^2$ skewers on; the time stages renamed after SkewerJAX-core's pipeline
+  (`sweeps.COMMON_STAGES`: "pieces" is now "crossings" (the crossings with the Voronoi cells and their contributions),
+  "other" is split into "store" (SkewerJAX's store assembly) and "output" (fake_spectra adding each file's tau to its
+  output); `load_records` recomputes the stages of the stored records, the measurements are unchanged); the stage on the
+  GPU hatched or dashed (`sweeps.on_gpu`), the time axes shared; a table of the host stages and the tau sum of
+  SkewerJAX on the CPU against the GPU; the CPU time of every stage from the sampler (`sweeps.cpu_stages`,
+  `gpu_seconds`, the figure `plotting.plot_sweep_cpu`); `plot_sweep_fine` reduced to four panels and explained
+  (`sweeps.host_thread_seconds` removed).
+- The scaling sweeps along the three axes of the box and up to $1024^2$ skewers: every configuration is run with the
+  skewers along x, y and z (`sweeps.AXES`, `skewer_points`; run ids carry the axis, e.g. `TNG50-2_n0512_y_skewerjax_cpu`,
+  and the earlier records, all along y, were renamed so); sweep 1 to n = 1024 (`SIDES`), sweep 2 at n = 512 and 1024
+  (`SIDES2`, where sweep 1 ran every setup; `sweep2_side`). `scripts/run_scaling.py` runs by n ascending (sweep 1 along
+  each axis, then sweep 2 at that n) and takes `--axes` and `--sides2`. Notebooks 3 and 4 show the mean of the three runs
+  (`sweeps.aggregate`, `sweep_table`), the spread as bars in the totals panels (`plotting._spread_bars`) and as $\pm$ in
+  the tables.
+- Notebook `2_differences` (was `12_comparison_fake_spectra_results`), rewritten for SkewerJAX-core's stream route: the
+  default (stream) mode against the matched mode, which stands for fake_spectra (notebook 1), on one TNG50-2 skewer at
+  $dv = 0.1$ km/s with the default's $a(s)$ on as many points; both modes read from the core (`modes.mode_options`,
+  `tiles_optical_depth`'s defaults); every option switched alone from both ends, in four families (box conventions,
+  constants, gas physics, algorithm), with the new options of the stream route (`pieces`, `profile`, `wing_tolerance`);
+  the chain from the default to the matched mode, closed bit for bit; native fake_spectra no longer runs in it. New module
+  `skewerjax_fs.switches` (`mode_spec`, `switched`, `differences`, `physics_configs`, `run_spec`, `density_along`), the
+  figure `plotting.plot_switch` (the curves told apart by width, colour and dash, the legend of the curves inside the
+  first panel; the residuals as points in the colour of their curve, with nested grey bands from $10^{-1}$ to $10^{-7}$,
+  shared with `plot_runs` through `_banded_residual_axis`), and their tests (`tests/test_switches.py`).
+- Notebook `convergence_along_LoS`: one TNG50-2 skewer through the middle of the box; $\tau$ and $F$ of
+  fake_spectra, the matched mode and the default on 7 pixel grids against the finest fake_spectra run, and the default
+  with its sampling of the path. New module `skewerjax_fs.pixels` (`run_fake_spectra_grids`: fake_spectra's engine once per
+  grid on the arrays of one read of the snapshot; the nested grids, `on_grid`, `compare`, `convergence`), the figures
+  `plotting.plot_runs` (with `grid_curves`, `calculation_curves`), and their tests (`tests/test_pixels.py`; the equality of the one-read grids with
+  fake_spectra's own calls on TNG50-4, marker `slow`).
+
+## 0.1.0 — 2026-11-23
+
+First version of SkewerJAX-fake_spectra, split from SkewerJAX at commit `92a5196` (2026-11-23), the single repository
+that held the core, the summary statistics, the comparison with fake_spectra and the production runs.
+
+**From SkewerJAX:**
+
+- `skewerjax/comparison/scaling.py` and `memory.py` → `skewerjax_fs.scaling` and `skewerjax_fs.memory`: every point runs
+  in a fresh process started by `measure_points`, which returns its record in memory (the records were JSON files in
+  `benchmarks/results/`, written by `scripts/benchmarks/*.py`); the presets `quick` and `full` (`PRESETS`); block C2 through
+  SkewerJAX-core's `simulations.modes.midpoint_accuracy_process` (`measure_c2`); fake_spectra's repeats apart from
+  SkewerJAX's (`repeats_fs`, notebook 13), and the default against the matched mode in the agreement. The modes, the
+  nested lattices and the reference skewer moved to SkewerJAX-core (`skewerjax.simulations.modes`).
+- `skewerjax/comparison/benchmark.py` → `skewerjax_fs.benchmark`: the stages, `StageTimer`, the machine and the worker
+  process (`run_worker`, `emit_record`); the earlier harness of `scripts/benchmarks/benchmark_fake_spectra.py` (its
+  presets, suite, records and tables), which no notebook used, was dropped.
+- `skewerjax/utils/plotting.py`: the figures of notebooks 12–16 and of the comparison sections of notebook 15 →
+  `skewerjax_fs.plotting`, on SkewerJAX-core's style; the figures of the dropped harness (`plot_bench_*`) were dropped.
+- Notebooks 12, 13 (the measurement in a fresh process; `quick`: TNG50-3, `full`: TNG50-2), 14 and 16 (measured live with
+  presets instead of reading the records), and `15_why_skewerjax_beats_fake_spectra`, new: sections 0, 6 and 7 of the
+  original notebook 15 (the cost model, why the matched mode beats fake_spectra, where the time goes), measured live.
+- Tests: the comparison tests (the stage timer, the scaling and memory tools, the agreement with fake_spectra on TNG50-4)
+  and the figures of these notebooks; the tests of the dropped harness were dropped; `tests/check.py`.
+- Docs: `docs/performance.md`, the comparison part of the original (§1 cost models, §4 memory, §6 results, §8 why the
+  matched mode beats fake_spectra); the design itself is SkewerJAX-core's.
+- fake_spectra: cloned from upstream (`ff5844d`, version 2.3.0, the commit the original was validated with) into
+  `external/` and built into the environment, instead of a local copy.

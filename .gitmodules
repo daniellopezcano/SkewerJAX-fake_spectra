@@ -1,0 +1,4 @@
+[submodule "external/fake_spectra"]
+	path = external/fake_spectra
+	url = https://github.com/sbird/fake_spectra.git
+	ignore = untracked

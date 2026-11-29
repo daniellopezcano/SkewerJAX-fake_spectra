@@ -1,0 +1,61 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "skewerjax-fs"
+version = "0.1.0"
+description = "SkewerJAX against fake_spectra on the same skewers: the differences of their spectra, and the time and memory of both codes."
+readme = "README.md"
+requires-python = ">=3.11"
+license = { file = "LICENSE" }
+authors = [{ name = "Daniel Lopez Cano" }]
+keywords = ["cosmology", "Lyman-alpha forest", "benchmark", "fake_spectra", "JAX"]
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Intended Audience :: Science/Research",
+  "Topic :: Scientific/Engineering :: Astronomy",
+  "Topic :: Scientific/Engineering :: Physics",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.11",
+  "License :: OSI Approved :: MIT License",
+  "Operating System :: POSIX :: Linux",
+]
+# skewerjax: SkewerJAX-core (pip install -e ../SkewerJAX-core); fake_spectra: the git submodule external/fake_spectra
+# (README; not from PyPI); nvidia-ml-py: the GPU memory of a run (NVML). The validated versions: environment.yml, skewerjax_fs/versions.py.
+dependencies = ["skewerjax>=0.1.0", "nvidia-ml-py>=13.615"]
+
+[project.optional-dependencies]
+notebooks = ["jupyter>=1.1.1", "ipykernel>=7.2.0", "nbformat>=5.10.4", "nbconvert>=7.17.1"]
+dev = ["ruff>=0.17", "pre-commit>=4", "nbstripout>=0.8"]
+
+[tool.setuptools.packages.find]
+include = ["skewerjax_fs*"]
+
+[tool.ruff]
+line-length = 130
+target-version = "py311"
+extend-exclude = ["notebooks", "external"]   # notebooks: hand-formatted; nbstripout only. external: fake_spectra's clone
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
+ignore = [
+  "E501",    # the formatter keeps lines at 130; the long ones left are strings and docstrings
+  "E731",    # small lambdas are the house style for one-line helpers
+  "E741",    # `l` as in SkewerJAX-core
+  "E702",    # `a = ...; b = ...` on one line in the figure code
+  "B023",    # closures over loop variables in the figure code, called within the loop
+  "B905",    # zip() without strict=
+  "B008",    # function calls in argument defaults (paths)
+]
+
+[tool.ruff.lint.per-file-ignores]
+"**/__init__.py" = ["F401"]
+"skewerjax_fs/**" = ["UP", "B007"]   # the measurement code as in the original package
+
+[tool.ruff.lint.isort]
+known-first-party = ["skewerjax_fs"]
+known-third-party = ["skewerjax"]
+
+[tool.ruff.format]
+quote-style = "double"

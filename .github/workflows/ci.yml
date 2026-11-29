@@ -1,0 +1,64 @@
+# On every push and pull request, on a clean runner without data or GPU:
+#
+# - lint: the pre-commit hooks on every file (ruff, nbstripout, file checks);
+# - install: the installation exactly as a user makes it (`bash scripts/install.sh`: the submodule fake_spectra at its
+#   validated commit, SkewerJAX-core next to this repository, the conda environment of environment.yml, tests/check.py
+#   with its TNG50-4 step skipped). SkewerJAX-core is a private repository: this job reads it with the repository secret
+#   SKEWERJAX_CORE_TOKEN (README: Continuous integration), and without it is skipped with a warning.
+name: ci
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install pre-commit==4.7.0
+      - run: pre-commit run --all-files --show-diff-on-failure
+
+  install:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash -el {0}             # a login shell: conda on PATH
+    env:
+      JAX_PLATFORMS: cpu
+      CORE_REPO: ${{ github.repository_owner }}/SkewerJAX-core
+      CORE_TOKEN: ${{ secrets.SKEWERJAX_CORE_TOKEN || github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive         # external/fake_spectra at the validated commit, with its CLOUDY tables
+      - name: Is SkewerJAX-core readable?
+        id: core
+        run: |
+          if git ls-remote "https://x-access-token:${CORE_TOKEN}@github.com/${CORE_REPO}.git" HEAD >/dev/null 2>&1; then
+            echo "readable=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "readable=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::SkewerJAX-core cannot be read with this workflow's token: add the repository secret SKEWERJAX_CORE_TOKEN (README: Continuous integration). The installation is not tested."
+          fi
+      - uses: actions/checkout@v4       # the sibling it builds on, next to this repository
+        if: steps.core.outputs.readable == 'true'
+        with:
+          repository: ${{ github.repository_owner }}/SkewerJAX-core
+          token: ${{ secrets.SKEWERJAX_CORE_TOKEN || github.token }}
+          path: SkewerJAX-core
+          fetch-depth: 0                # its history: check.py compares its code with the validated commit
+      - if: steps.core.outputs.readable == 'true'
+        run: mv SkewerJAX-core ../SkewerJAX-core
+      - uses: conda-incubator/setup-miniconda@v3
+        if: steps.core.outputs.readable == 'true'
+        with:
+          miniforge-version: latest
+          auto-activate-base: true
+          activate-environment: ""
+      - name: Install and check (the TNG50-4 step skips without the data)
+        if: steps.core.outputs.readable == 'true'
+        run: bash scripts/install.sh

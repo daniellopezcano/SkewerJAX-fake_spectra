@@ -1,0 +1,35 @@
+# Python build and run artefacts
+__pycache__/
+*.py[cod]
+build/
+dist/
+*.egg-info/
+.eggs/
+
+# notebooks: checkpoints, and executed copies written next to them (the notebooks are committed with outputs cleared)
+.ipynb_checkpoints/
+*.nbconvert.ipynb
+
+# tools: caches
+.pytest_cache/
+.ruff_cache/
+
+# environments
+.venv/
+venv/
+
+# data and caches written by the code (snapshots live outside the repository: $SKEWERJAX_DATA)
+.jax_cache/
+*.xla_dump/
+
+# the logs of the scaling runs (scripts/run_scaling.py --logs; the records themselves are results/scaling/)
+logs/
+
+# editors and OS
+.vscode/
+.idea/
+*.swp
+.DS_Store
+
+# working folders of Claude Code sessions
+.claude_tmp/
