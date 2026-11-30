@@ -25,9 +25,9 @@ process (exit ``GUARD_EXIT``) when the system's available memory falls below ``G
 **The stages** are exclusive wall times (``Stages``: entering a stage pauses the enclosing one), as finely as each code
 exposes them without changing it:
 
-* fake_spectra: ``setup`` (``Spectra``), ``io`` (every ``get_data`` read), the gas physics by function
-  (``physics:density``, ``physics:temperature``, ``physics:neutral_fraction``, ``physics:mass_fraction``,
-  ``physics:smoothing_length``, ``physics:velocity``), ``engine`` (its C call ``_Particle_Interpolate``: the search of
+* fake_spectra: ``setup`` (``Spectra``), ``io`` (every ``get_data`` read), ``physics`` (its gas physics: the density,
+  temperature, neutral fraction, mass fraction, smoothing length and velocity functions; the records before 2026-11-30
+  time each function apart, as ``physics:<function>``), ``engine`` (its C call ``_Particle_Interpolate``: the search of
   the particles near each sightline and the tau sum together, per file) and ``other`` (the rest of ``get_tau``);
 * SkewerJAX: ``setup`` (the reader), ``frame`` (``box_skewers``: a(s)), ``tiling`` (``tile_skewers``), ``pass``
   (``stream_cells``: its own split, by the threads' shares of its wall time, into ``read``, ``reach``, ``read_rest``,
@@ -239,12 +239,12 @@ def run_fake_spectra(c: dict, snap_base, H, T: Stages) -> dict:
         snap, gas = fs.snapshot_set, fs.gasprop
         targets = [
             (snap, "get_data", "io"),
-            (snap, "get_smooth_length", "physics:smoothing_length"),
-            (snap, "get_peculiar_velocity", "physics:velocity"),
-            (gas, "get_code_rhoH", "physics:density"),
-            (gas, "get_temp", "physics:temperature"),
-            (gas, "get_reproc_HI", "physics:neutral_fraction"),
-            (fs, "get_mass_frac", "physics:mass_fraction"),
+            (snap, "get_smooth_length", "physics"),
+            (snap, "get_peculiar_velocity", "physics"),
+            (gas, "get_code_rhoH", "physics"),
+            (gas, "get_temp", "physics"),
+            (gas, "get_reproc_HI", "physics"),
+            (fs, "get_mass_frac", "physics"),
             (fs, "_do_interpolation_work", "engine"),
         ]
         if getattr(gas, "absnap", snap) is not snap:  # its reads through another object: timed as I/O too
@@ -479,7 +479,7 @@ def summary_stages(rec: dict) -> dict:
     if rec["config"]["setup"] == "fake_spectra":
         out["setup"] = s.get("setup", 0.0)
         out["io"] = s.get("io", 0.0)
-        out["physics"] = sum(v for k, v in s.items() if k.startswith("physics:"))
+        out["physics"] = sum(v for k, v in s.items() if k.startswith("physics"))  # "physics", or "physics:<function>"
         out["engine"] = s.get("engine", 0.0)
         out["output"] = s.get("other", 0.0)
         return out
@@ -525,7 +525,7 @@ def cpu_stages(rec: dict) -> dict:
     ends = [m[0] for m in marks[1:]] + [t[-1]]
     raw = defaultdict(float)
     for (t0, name), t1 in zip(marks, ends):
-        raw["physics" if name.startswith("physics:") else name] += float(np.interp(t1, t, cpu) - np.interp(t0, t, cpu))
+        raw["physics" if name.startswith("physics") else name] += float(np.interp(t1, t, cpu) - np.interp(t0, t, cpu))
     out = dict.fromkeys(CPU_STAGES, 0.0)
     for name, v in raw.items():
         st = "physics" if name == "physics" else _CPU_STAGE_OF.get(name)
@@ -543,7 +543,9 @@ def cpu_stages(rec: dict) -> dict:
 
 
 def gpu_seconds(rec: dict) -> float | None:
-    """The time the GPU spent on the tau sum (its engine calls), None for a setup without a GPU."""
+    """The wall time of the tau sum of the GPU setup (its engine calls, as the host sees them: the host's planning and
+    packing of the contributions, the transfers, the GPU's kernels; an upper bound on the GPU's busy time), None for a
+    setup without a GPU."""
     return float(rec["tiles"]["total"]["tau_s"]) if rec["config"]["setup"] == "skewerjax_gpu" else None
 
 
@@ -599,7 +601,7 @@ _MEMORY_STAGE_OF = {
 def memory_stage(marker: str) -> str | None:
     """The stage of ``MEMORY_STAGES`` of a marker (fake_spectra's gas physics counts as reading: it runs file by file
     between the reads), None for the markers outside the measured run."""
-    if marker.startswith("physics:"):
+    if marker.startswith("physics"):
         return "read"
     return _MEMORY_STAGE_OF.get(marker)
 
@@ -623,39 +625,6 @@ def stage_memory(rec: dict) -> dict:
     return out
 
 
-def fine_stages(rec: dict) -> dict:
-    """{stage: s} of a record, as finely as its code is measured (module docstring). fake_spectra: its exclusive stages.
-    SkewerJAX: the reader, the frame, the tiling; the pass's set-up, its stages (the threads' shares of its wall time:
-    the geometry read, the reach test, the cells to tiles, the read of the other datasets, the gas physics); the
-    assembly of the store; the tiles' host time not hidden behind the device (the crossings and contributions) and the
-    device time (the tau sum). For a mean of runs (``aggregate``), the mean of theirs."""
-    if "derived" in rec:
-        return rec["derived"]["fine"]
-    s = rec["stages_s"]
-    if rec["config"]["setup"] == "fake_spectra":
-        return dict(s)
-    p, tl = rec["pass"], rec["tiles"]["total"]
-    tm = p.get("timings", {})
-    names = {
-        "read": "pass: geometry read",
-        "reach": "pass: reach test",
-        "tiles": "pass: cells to tiles",
-        "read_rest": "pass: rest read",
-    }
-    out = {
-        "reader": s.get("setup", 0.0),
-        "frame": s.get("frame", 0.0),
-        "tiling": s.get("tiling", 0.0),
-        "pass: set-up": p.get("setup_s", 0.0),
-    }
-    for k, v in tm.items():
-        out["pass: gas physics" if k.startswith("physics:") else names.get(k, f"pass: {k}")] = v
-    out["store assembly"] = max(s.get("pass", 0.0) - p.get("setup_s", 0.0) - p.get("pass_s", 0.0), 0.0)
-    out["tiles: crossings and contributions (exposed)"] = max(s.get("tiles", 0.0) - tl["tau_s"], 0.0)
-    out["tiles: tau sum (device)"] = tl["tau_s"]
-    return out
-
-
 def _mean_tree(vals: list):
     """The mean of values of the same structure: dicts key by key (the keys of the first), numbers averaged over the
     finite ones (None when all are None, NaN when none is finite), equal values kept as they are; anything else (lists:
@@ -673,14 +642,14 @@ def _mean_tree(vals: list):
 
 def aggregate(runs: list) -> dict:
     """The mean of the runs of one configuration along different axes (status ok), as one record: every number the mean
-    of the runs' (``_mean_tree``), their CPU-time, memory and fine stages computed first and averaged (``derived``, which
-    ``cpu_stages``, ``stage_memory`` and ``fine_stages`` then return); lists (the timelines) from the run along y, or the
+    of the runs' (``_mean_tree``), their CPU-time and memory stages computed first and averaged (``derived``, which
+    ``cpu_stages`` and ``stage_memory`` then return); lists (the timelines) from the run along y, or the
     first. Plus ``runs`` {axis: record}, ``n_runs`` and ``spread``: (min, max) over the runs of the total wall time
     (``wall``), the CPU time (``cpu_s``) and the peak anonymous memory (``anon_GB``)."""
     runs = sorted(runs, key=lambda r: "yxz".index(r["config"].get("axis", "y")))
     for r in runs:
         if "derived" not in r:
-            r["derived"] = dict(cpu=cpu_stages(r), memory=stage_memory(r), fine=fine_stages(r))
+            r["derived"] = dict(cpu=cpu_stages(r), memory=stage_memory(r))
     out = _mean_tree(runs)
     rng = lambda f: (float(min(f(r) for r in runs)), float(max(f(r) for r in runs)))  # noqa: E731
     out.update(

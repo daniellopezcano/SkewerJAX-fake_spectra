@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- Notebooks 3 and 4 refer only to the runs of `results/scaling/` (Lya and Si III 1206, up to $1024^2$ skewers; the
+  tables of sweep 2 at $512^2$ removed), with the versions of the codes instead of the dates of the runs. Notebook 3
+  from $32^2$ skewers on.
+  - The fine stages are gone: the figure `plot_sweep_fine` (notebook 3), `sweeps.fine_stages`, and in future runs
+    fake_spectra's gas physics is timed as one stage, `physics` (the stored records, with `physics:<function>`, load as
+    before: the common stages sum both). No number of the notebooks changes.
+  - Reference times (`plotting.time_marks`: 1 min, 1 h, 1 day, 1 week, dashed grey, those within each panel's limits,
+    named on a secondary axis) on every wall-time axis: `plot_sweep_stages` (the time column), `plot_sweep_scaling`
+    (panels a-d, f), `plot_sweep_timelines` (notebook 4).
+  - Notebook 3 explains its two tables, the machine time (how the CPU time is measured, what it says and what not),
+    and fake_spectra's spread over the axes: along y and z its threads get slabs of the box across x, along x across
+    y (its static OpenMP schedule over the skewers in the lattice's order); the same skewers shuffled take 118 s along
+    y instead of 227 s on TNG50-4 at $512^2$ (a separate test). The tau sum's stage is described as what it times:
+    the host's planning and packing of the contributions and the device's kernels (the labels "GPU-seconds" and "on
+    the GPU" said less than that).
 - The repository reduced to its purpose: launching the scaling runs (`scripts/run_scaling.py`) and showing the
   comparison in notebooks 1-4. No computed number changes, and the records are written as before.
   - Removed the code that only the earlier notebooks 12-16 used: `skewerjax_fs.scaling` (the presets, the cost model,
@@ -33,12 +48,10 @@
   repository when missing, the conda environment, the kernel, `tests/check.py`). CI installs with it; SkewerJAX-core
   being private, that job reads it with the secret `SKEWERJAX_CORE_TOKEN` and is skipped with a warning without it.
   `versions._git` reports no commit for a folder that is not a checkout (an uninitialised submodule gave this
-  repository's commit). `results/scaling_archive/` (the 99 Lya-only records of 2026-11-27) is not part of the
-  repository; notebooks 3 and 4 still quote what Si III costs from them.
+  repository's commit).
 - The scaling sweeps rerun with two lines, Lya and Si III 1206 (`sweeps.FS_LINES`, `LINE_IDS`: fake_spectra's
   `get_tau` once per line, SkewerJAX one `LineBundle` of both, Lya the reference), up to $1024^2$ skewers: `SIDES`
-  2 ... 1024, `SIDES2` = (512, 1024); run configs carry `lines`; 126 runs, every one finished. The records of the Lya-only
-  runs (2026-11-27, n <= 512) are archived in `results/scaling_archive/lya_only_n512_2026-11-27/`. Notebooks 3 and 4:
+  2 ... 1024, `SIDES2` = (512, 1024); run configs carry `lines`; 126 runs, every one finished. Notebooks 3 and 4:
   the setups (the two lines and what the second costs each code), the sweeps (sweep 2 shown at $1024^2$, with a table
   at $512^2$: one new table cell in each), the pipeline paragraph, the stages' table, and every "Reading" and "Summary"
   cell rewritten for these runs. Figures: fake_spectra's "output" stage relabelled "tau to the output, Si III's ion

@@ -137,14 +137,14 @@ headless on an i9-13900KF (32 threads).
 |---|---|---:|---|
 | `1_convergence_along_LoS` | one TNG50-2 skewer through the middle of the box: $\tau$ and $F$ of fake_spectra, the matched mode and the default on 6 nested pixel grids, each against its own finest grid and against fake_spectra; the default's pixels and path sampling varied apart | 10 min | TNG50-2 |
 | `2_differences` | one TNG50-2 skewer at 0.1 km/s: the default (stream) mode against the matched mode (fake_spectra); every option alone from both ends, in four families (box conventions, constants, gas physics, algorithm); the chain from one mode to the other; the root causes | 2 min | TNG50-2 |
-| `3_scaling_test_time` | the time of every stage of fake_spectra and of SkewerJAX's stream mode (CPU, GPU), Lyα and Si III 1206, against the number of skewers (TNG50-2, $2^2$ to $1024^2$) and the simulation (TNG50-4, -3, -2), the mean of the runs along x, y, z | 1 min | `results/scaling/` |
+| `3_scaling_test_time` | the time of every stage of fake_spectra and of SkewerJAX's stream mode (CPU, GPU), Lyα and Si III 1206, against the number of skewers (TNG50-2, shown from $32^2$ to $1024^2$) and the simulation (TNG50-4, -3, -2, at $1024^2$), the mean of the runs along x, y, z; why fake_spectra's runs along x are faster; the CPU time | 1 min | `results/scaling/` |
 | `4_scaling_test_mem` | the memory of every stage, host and GPU, of the same runs: timelines, peaks per stage, scaling | 1 min | `results/scaling/` |
 
 ## Results
 
 | folder | what |
 |---|---|
-| `results/scaling/` | the 126 records that notebooks 3 and 4 read: Lyα + Si III 1206, both sweeps up to $1024^2$, measured on 2026-11-28/29 with the versions of `skewerjax_fs/versions.py` (i9-13900KF, 32 threads, 125 GiB; RTX 3060, 12 GB). One JSON file per run, `<simulation>_n<n>_<axis>_<setup>.json`: its configuration and status, the machine and the versions, the stages, the sampled timeline and the peaks |
+| `results/scaling/` | the 126 records that notebooks 3 and 4 read: Lyα + Si III 1206, both sweeps up to $1024^2$, measured with fake_spectra 2.3.0 (`ff5844d`) and SkewerJAX-core 0.1.0 (`89e8624`), the versions of `skewerjax_fs/versions.py` (i9-13900KF, 32 threads, 125 GiB; RTX 3060, 12 GB). One JSON file per run, `<simulation>_n<n>_<axis>_<setup>.json`: its configuration and status, the machine and the versions, the stages, the sampled timeline and the peaks |
 
 ## Pipeline
 

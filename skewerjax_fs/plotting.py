@@ -5,7 +5,7 @@ palette, the colour maps, the labels, the panel letters):
   ``calculation_curves``;
 * notebook 2 (the default against the matched mode): ``plot_switch``, and ``plot_dag``, the architecture of this
   repository (``dag.FS_DAG``: SkewerJAX-core's pipeline with fake_spectra as the external reference);
-* notebook 3 (time): ``plot_sweep_stages``, ``plot_sweep_scaling``, ``plot_sweep_cpu``, ``plot_sweep_fine``;
+* notebook 3 (time): ``plot_sweep_stages``, ``plot_sweep_scaling``, ``plot_sweep_cpu``;
 * notebook 4 (memory): ``plot_sweep_timelines``, ``plot_sweep_memory_stages``, ``plot_sweep_memory_scaling``.
 
 Import the style from ``skewerjax.utils.plotting`` and the figures from here; the theme's colours (``FG``, ``BG``,
@@ -479,6 +479,33 @@ _MEMORY_GROUP_TICKS = {
 }
 
 
+TIME_MARKS = ((60.0, "1 min"), (3600.0, "1 h"), (86400.0, "1 day"), (604800.0, "1 week"))
+"""The reference times drawn on the time axes of the sweep figures (``time_marks``)."""
+
+
+def time_marks(ax, axis: str = "y", labels: bool = True):
+    """Dashed grey lines at the times of ``TIME_MARKS`` (1 min, 1 h, 1 day, 1 week) on the time axis ``axis`` ("x" or
+    "y", in seconds) of ``ax``: only those within its current limits, the limits kept. With ``labels``, their names on
+    a secondary axis outside the panel (right for "y", top for "x"), clear of the curves and the legends. Call it once
+    the limits are final."""
+    lim = ax.get_ylim() if axis == "y" else ax.get_xlim()
+    lo, hi = min(lim), max(lim)
+    marks = [(t, lab) for t, lab in TIME_MARKS if lo < t < hi]
+    for t, _ in marks:
+        (ax.axhline if axis == "y" else ax.axvline)(t, color=DIM, ls="--", lw=1.1, alpha=0.8, zorder=0.6)
+    if axis == "y":
+        ax.set_ylim(lim)
+    else:
+        ax.set_xlim(lim)
+    if labels and marks:
+        sec = ax.secondary_yaxis("right") if axis == "y" else ax.secondary_xaxis("top")
+        sax = sec.yaxis if axis == "y" else sec.xaxis
+        sax.set_major_locator(mpl.ticker.FixedLocator([t for t, _ in marks]))
+        sax.set_major_formatter(mpl.ticker.FixedFormatter([lab for _, lab in marks]))
+        sax.set_minor_locator(mpl.ticker.NullLocator())
+        sec.tick_params(colors=DIM, labelsize=FONT_MIN["legend"] - 2, length=4, direction="in")
+
+
 def _setup_name(setup: str) -> str:
     return SWEEP_SETUP_STYLES[setup]["name"]
 
@@ -491,7 +518,11 @@ def _keep_corner_free(ax):
 
 def _gpu_patch():
     return mpl.patches.Patch(
-        facecolor="none", edgecolor=FG, hatch=GPU_HATCH, lw=0.0, label="hatched: on the GPU (every other stage: the host's CPU)"
+        facecolor="none",
+        edgecolor=FG,
+        hatch=GPU_HATCH,
+        lw=0.0,
+        label=r"hatched: the $\tau$ sum, its kernels on the GPU (its host part included; every other stage: the host's CPU)",
     )
 
 
@@ -570,6 +601,8 @@ def plot_sweep_stages(rows: list, *, figsize=None):
                 axs[r, c].tick_params(labelbottom=False)
         axs[r, 0].set_title(row["label"], loc="left", fontsize=FONT_MIN["title"])
     axs[0, 0].set_xlim(0.0, 1.3 * top)
+    for r in range(n):
+        time_marks(axs[r, 0], "x", labels=r == 0)
     axs[-1, 0].set_xlabel("wall time of the run [s]")
     axs[-1, 1].set_xlabel("share of the run [%]")
     handles, labels = [], []
@@ -703,6 +736,8 @@ def plot_sweep_scaling(rows: list, *, xlabel: str, per: str = "skewer", figsize=
         ax.set_xlabel(xlabel if k >= 3 else "")
         ax.set_ylabel({4: "speed-up", 5: f"wall time per {per} [s]"}.get(k, "wall time [s]"))
     _plain_log_ticks(panels[4])
+    for k in (0, 1, 2, 3, 5):  # every time axis (not the speed-ups)
+        time_marks(panels[k], "y")
     add_panel_letters(panels)
     return fig, axs
 
@@ -711,7 +746,8 @@ def plot_sweep_cpu(rows: list, *, xlabel: str, threads: int = 32, figsize=(22, 1
     """The machine time along a sweep (notebook 3): the CPU time of each process (user + system, summed over its
     threads; ``sweeps.cpu_stages``), in the layout of ``plot_sweep_scaling``. (a)-(c) one panel per setup on a shared
     axis: every stage of ``sweeps.CPU_STAGES``, the total, and ``threads`` x the wall time (the machine the run held,
-    dotted); for the GPU setup, the GPU's time on the tau sum (GPU-seconds, dashed triangles), which is not CPU time;
+    dotted); for the GPU setup, the wall time of the tau sum (dashed triangles: the host's planning and packing and the
+    GPU's kernels, ``sweeps.gpu_seconds``), whose kernels are not CPU time;
     (d) the total CPU time of the three setups, with the min-max over the runs along the axes; (e) fake_spectra's CPU time over SkewerJAX's (> 1: SkewerJAX uses less);
     (f) the cores busy on average, CPU time over wall time, out of ``threads``. Returns (fig, axs (2, 3))."""
     from skewerjax_fs.sweeps import CPU_STAGES, SETUPS, cpu_stages, gpu_seconds
@@ -732,7 +768,7 @@ def plot_sweep_cpu(rows: list, *, xlabel: str, threads: int = 32, figsize=(22, 1
             _stage_line(ax, x, y, k, setup, SWEEP_STAGE_SHORT[k] + _log_slope_label(x, y), False)
         if setup == "skewerjax_gpu":
             g = _series(rows, setup, lambda r: gpu_seconds(r) or np.nan)
-            _stage_line(ax, x, g, "engine", setup, r"$\tau$ sum, GPU-seconds" + _log_slope_label(x, g), True)
+            _stage_line(ax, x, g, "engine", setup, r"$\tau$ sum, wall time (host and GPU)" + _log_slope_label(x, g), True)
         ax.plot(x, cpu[setup], color=FG, lw=3.0, marker="D", ms=7, label="total CPU time" + _log_slope_label(x, cpu[setup]))
         ax.plot(x, threads * wall[setup], color=FG, lw=1.8, ls=":", label=f"{threads} x the wall time")
         ax.set_title(_setup_name(setup), fontsize=FONT_MIN["title"])
@@ -761,79 +797,6 @@ def plot_sweep_cpu(rows: list, *, xlabel: str, threads: int = 32, figsize=(22, 1
         _legend(ax, loc="lower right" if k <= 3 else "best", fontsize=FONT_MIN["legend"] - (1 if k < 3 else 0))
     _plain_log_ticks(panels[4])
     panels[5].set_ylim(0.0, threads * 1.15)
-    add_panel_letters(panels)
-    return fig, axs
-
-
-def plot_sweep_fine(rows: list, *, xlabel: str, figsize=(22, 13)):
-    """The finest stages each code exposes along a sweep (notebook 3; ``sweeps.fine_stages``), log-log, (a)-(c) on a
-    shared axis: (a) fake_spectra (its reads, every function of its gas physics, its C engine, its Python around them);
-    (b), (c) SkewerJAX on the CPU and the GPU (the reader, the frame, the tiling; the pass's set-up, geometry read,
-    reach test, cells to tiles, rest read and gas physics; the store assembly; the tiles' crossings and contributions not
-    hidden behind the device and the device's tau sum, dashed with triangles on the GPU); (d) the read throughput, the
-    bytes read from the disk over the I/O time. Stages below 0.5 % of the total everywhere are left out. Returns (fig,
-    axs (2, 2))."""
-    from skewerjax_fs.sweeps import SETUPS, fine_stages
-
-    x = np.array([row["x"] for row in rows], dtype=float)
-    fig, axs = plt.subplots(2, 2, figsize=figsize, layout="constrained", sharex=True)
-    panels = list(axs.ravel())
-    _share_y(panels[:3])
-    for ax in panels:
-        _keep_corner_free(ax)
-    cycle = [PALETTE[c] for c in ("blue", "red", "green", "yellow", "cyan", "purple", "grey")] + ["#882255", "#EE7733"]
-
-    def lines(ax, setup, title):
-        keys = list(dict.fromkeys(k for row in rows if setup in row["records"] for k in fine_stages(row["records"][setup])))
-        tot = _series(rows, setup, lambda r: sum(r["stages"].values()))
-        for i, k in enumerate(keys):
-            y = _series(rows, setup, lambda r, k=k: fine_stages(r).get(k, 0.0))
-            if not np.any(y > 0.005 * np.nanmax(tot, initial=0)):
-                continue
-            gpu = setup == "skewerjax_gpu" and k.endswith("(device)")
-            name = (
-                {
-                    "io": "I/O: its reads",
-                    "engine": "C engine: search and tau sum",
-                    "other": "Python around the calls (tau to the output, Si III ion fraction)",
-                    "setup": "set-up: Spectra",
-                }.get(k, k)
-                if setup == "fake_spectra"
-                else k
-            )
-            name = name.replace("physics:", "gas physics: ").replace("_", " ").replace("tau", r"$\tau$")
-            name = name.replace("(device)", "(on the GPU)" if gpu else "(device: the CPU)")
-            ax.plot(
-                x,
-                np.where(y > 0, y, np.nan),
-                color=cycle[i % len(cycle)],
-                ls="--" if gpu else "-",
-                marker="^" if gpu else "o",
-                ms=6 if gpu else 5,
-                lw=2.0,
-                label=name + _log_slope_label(x, y),
-            )
-        ax.set_title(title, fontsize=FONT_MIN["title"])
-
-    for ax, setup in zip(panels[:3], SETUPS):
-        lines(ax, setup, f"{_setup_name(setup)}: exclusive wall time")
-        ax.set_yscale("log")
-    _room_below(panels[:3], 3.0)
-    for ax in panels[:3]:
-        _legend(ax, loc="lower right", fontsize=FONT_MIN["legend"] - 2)
-    for setup in SETUPS:
-        st = SWEEP_SETUP_STYLES[setup]
-        io = _series(rows, setup, lambda r: r["stages"].get("io", 0.0))
-        gb = _series(rows, setup, lambda r: r.get("read_GB", np.nan))
-        panels[3].plot(x, gb / io, color=st["color"], marker=st["marker"], ls=st["ls"], lw=st["lw"], ms=8, label=st["name"])
-    panels[3].set_title("read throughput: bytes from the disk / I/O time", fontsize=FONT_MIN["title"])
-    _legend(panels[3], loc="best", fontsize=FONT_MIN["legend"])
-    for k, ax in enumerate(panels):
-        ax.set_xscale("log")
-        ax.set_yscale("log")
-        ax.set_xlabel(xlabel if k >= 2 else "")
-        ax.set_ylabel("throughput [GB/s]" if k == 3 else "wall time [s]")
-    _plain_log_ticks(panels[3])
     add_panel_letters(panels)
     return fig, axs
 
@@ -882,6 +845,7 @@ def plot_sweep_timelines(records: dict, *, ram_GB: float = 125.0, vram_GB: float
         )
         seen |= {"anon", "file", "avail", "ram"}
         ax.set(xlim=(0, max(tt[-1], 1e-3)), ylabel="host memory [GB]", yscale="log", ylim=(0.05, ram_GB * 1.8))
+        time_marks(ax, "x")
         title = f"{_setup_name(setup)}: peak {np.nanmax(an):.1f} GB anonymous, {np.nanmax(fi):.1f} GB file-backed"
         g = np.asarray(tl.get("gpu_GB") or [np.nan] * t.size, float)[keep]
         if np.any(np.isfinite(g)):
