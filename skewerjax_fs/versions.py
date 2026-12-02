@@ -2,11 +2,13 @@
 and how the installed ones compare (``compare``: ``tests/check.py`` reports it, ``scripts/run_scaling.py`` warns before
 it measures).
 
-Every record of ``results/scaling/`` holds the versions of its own run (``code_versions``: fake_spectra's version and
-the commit of the submodule ``external/fake_spectra``, SkewerJAX-core's version and commit; ``measure.machine_metadata``: the other
-packages). Their SkewerJAX-core is commit ``e259fc9`` with uncommitted changes: those changes are commit ``89e8624``
-(2026-11-29), whose package code is therefore the code measured. A different installation still runs, but its times,
-memory and spectra need not be those of the notebooks: ``compare`` says what differs.
+Every record holds the versions of its own run (``code_versions``: fake_spectra's version and the commit of the
+submodule ``external/fake_spectra``, SkewerJAX-core's version and commit; ``measure.machine_metadata``: the other
+packages). ``VALIDATED`` is the installation of the second campaign (``results/scaling_v2/``, notebooks 3 and 4):
+SkewerJAX-core ``94c7c46`` (2026-11-29). The first campaign (``results/scaling/`` until 2026-12-01, now in git history at ``a2fd60c``; 2026-11-28/29) ran SkewerJAX-core
+``e259fc9`` with uncommitted changes, which are commit ``89e8624``; ``94c7c46`` differs from it in one figure function
+only (``skewerjax.utils.plotting``, a Matplotlib 3.11 fix), not in anything a run computes. A different installation
+still runs, but its times, memory and spectra need not be those of the notebooks: ``compare`` says what differs.
 """
 
 from __future__ import annotations
@@ -18,7 +20,7 @@ REPO = Path(__file__).resolve().parents[1]
 FAKE_SPECTRA_CLONE = REPO / "external" / "fake_spectra"
 VALIDATED = dict(
     fake_spectra=dict(version="2.3.0", commit="ff5844d6fabcbae1b53550428075343ce3c78d04"),  # 2026-09-17
-    skewerjax=dict(version="0.1.0", commit="89e862427389e019c398ecef61d7123ba27d0f6b"),  # SkewerJAX-core, 2026-11-29
+    skewerjax=dict(version="0.1.0", commit="94c7c46c09ec6405e0c38606069cb11ba79ce6c8"),  # SkewerJAX-core, 2026-11-29
     python="3.11",
     packages={  # environment.yml
         "jax": "0.6.2",
@@ -31,7 +33,8 @@ VALIDATED = dict(
         "exojax": "2.2.2",
     },
 )
-"""The versions of the results in ``results/scaling/`` (2026-11-28/29)."""
+"""The versions of the second campaign (``results/scaling_v2/``, 2026-12); the first (``results/scaling/``) ran
+SkewerJAX-core ``89e8624`` (the same computation)."""
 
 
 def _git(path) -> dict:
@@ -201,16 +204,19 @@ def compare() -> list:
     return out
 
 
-def recorded_versions(folder=REPO / "results" / "scaling") -> dict:
+def recorded_versions(folder=REPO / "results" / "scaling_v2") -> dict:
     """{(fake_spectra commit, SkewerJAX-core commit, uncommitted changes): number of records} of the runs in ``folder``
-    (status "ok"): the versions the stored results come from."""
+    (status "ok"; default the second campaign's): the versions the stored results come from."""
     import json
     from collections import Counter
 
     c = Counter()
     for p in sorted(Path(folder).glob("*.json")):
-        with open(p) as f:
-            r = json.load(f)
+        try:
+            with open(p) as f:
+                r = json.load(f)
+        except (OSError, json.JSONDecodeError):
+            continue
         if r.get("status") == "ok" and "versions" in r:
             fs, sj = r["versions"]["fake_spectra"], r["versions"]["skewerjax"]
             c[(fs.get("commit"), sj.get("commit"), bool(sj.get("dirty")))] += 1

@@ -1,10 +1,15 @@
 """SkewerJAX-fake_spectra: SkewerJAX against fake_spectra, the reference code for spectra from simulations, on the same
 skewers, pixels and lines.
 
-* ``sweeps``: the scaling runs of notebooks 3 and 4 (one run per simulation, skewers per side, axis and setup, in a fresh
-  process, timed and sampled stage by stage; ``scripts/run_scaling.py`` launches them) and their records (``load_records``,
-  ``sweep_table``, the stages of the figures);
+* ``campaign``: the scaling campaign of notebooks 3 and 4: its four sweeps (skewers, resolution, box, CPUs), the CPU
+  sets of this machine, the plan of runs, and the rows the notebooks plot (``rows``);
+* ``sweeps``: one run of the campaign (the worker: one simulation, skewers per side, axis, line set, CPU set and setup,
+  in a fresh process, timed and sampled stage by stage; ``scripts/run_scaling.py`` launches it) and its records
+  (``load_records``, ``aggregate``, the stages of the figures);
+* ``monitor``: the machine around a run: the check that it is quiet before, the watch for interference during it, the
+  cause of a failure;
 * ``measure``: the tools of a run: the cold page cache, the memory sampler, the machine, the worker's record;
+* ``report``: the tables of notebooks 3 and 4;
 * ``versions``: the versions the stored results were measured with (``VALIDATED``) against the installed ones
   (``compare``, reported by ``tests/check.py``);
 * ``pixels``: the convergence with the pixels (notebook 1): fake_spectra on several pixel grids from one read of the

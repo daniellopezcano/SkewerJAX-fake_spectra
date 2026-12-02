@@ -2,6 +2,48 @@
 
 ## Unreleased
 
+- **The second scaling campaign, ready to run** (`results/scaling_v2/`; the first, `results/scaling/`, is kept). Nothing
+  computed by either code changes; what changes is how they are called, what is varied and how the runs are watched.
+  - **fake_spectra receives its sightlines shuffled** (a fixed permutation, `sweeps.shuffle_order`): its static OpenMP
+    schedule over sightlines in the lattice's order left most threads idle on TNG's outer-fuzz files (slabs of the box
+    across x), which made it 2.7-3.6 times slower along y and z. Its tau is the same bit for bit (`tests/check.py`, new
+    step 4); the output stays in the shuffled order inside the measured run.
+  - **The first campaign's records removed** from `results/scaling/` (in git history at `a2fd60c`); their wall times
+    stay in `skewerjax_fs/v1_times.json` for the launcher's estimates (`campaign.V1_TIMES`).
+  - **Two line sets**: Lyα alone and Lyα + Si III 1206 (`sweeps.LINE_SETS`) in sweeps A, B and C; sweep D (the CPUs)
+    runs Lyα alone.
+  - **No JIT warm-up**: SkewerJAX compiles inside the measured run, as a user's first call does; the seconds spent
+    compiling are recorded from JAX's and numba's own events (`sweeps.CompileClock`, `record["compile"]`).
+  - **New `skewerjax_fs.campaign`**: four sweeps (A: skewers, TNG50-2, $32^2$-$512^2$; B: resolution, TNG50-4/-3/-2 at
+    $512^2$; C: box, TNG50-3, TNG100-3, TNG300-3 at $512^2$; D: CPUs, TNG50-2 at $512^2$ on the CPU sets P4, P8, P8HT,
+    P8E16, all, read from the machine's topology), three setups; A along x, y and z (the spread checks that one axis
+    is enough: SkewerJAX's axes were within 3 % in the first campaign), B, C and D along y (`SWEEPS[s]["axes"]`,
+    `["lines"]`): 126 runs; new `report.axes_table`; `SAVE_TAU` keeps the spectra of
+    TNG50-2 at $512^2$ with SkewerJAX on the GPU (Lyα + Si III) in `results/skewers/` (git-ignored); `rows`, the
+    configurations of a sweep for the figures; `section`, a notebook section that says when its runs are not there yet.
+  - **New `skewerjax_fs.monitor`**: before every run the launcher waits for a quiet machine (other processes' CPU, the
+    available memory, the GPU, the data disk); during it, a thread of the launcher watches the whole machine and flags
+    the run when another process interferes (the reasons and the culprits in `record["environment"]`); a failed run
+    gets its cause (`diagnose`).
+  - **`scripts/run_scaling.py` rewritten** with subcommands: `plan`, `check`, `smoke` (a quick test of the whole chain on
+    TNG50-4), `run` (pinned to the CPU set with `taskset`, every thread pool sized to it; resumable; one launcher at a
+    time; Ctrl-C stores the run in progress as "interrupted"; `--redo-flagged`) and `status` (the run in progress, its
+    stage and progress, failures and their causes).
+  - The worker (`sweeps`): line sets, CPU sets (`configure_parallel(threads=...)`, `measure.worker_env(threads=...)`),
+    stage markers and the engine's progress printed for the launcher, the contributions per line in the record, the
+    store's components, `save_tau` (after the measured run, flushed to the disk). `sweep_table`, `sweep1_sides_ok`,
+    `sweep2_side` and the warm-up are gone (`campaign.rows` replaces the tables).
+  - New `skewerjax_fs.report` (the notebooks' tables, with new ones for the CPU sets, the time and memory models and the
+    monitor); `plotting`: `plot_sweep_threads` (the CPU sets), `plot_line_sets` (Lyα against Lyα + Si III), the compile
+    time in `plot_sweep_stages`, per-row threads in `plot_sweep_cpu`, the rows' own ticks and a free normalisation in
+    `plot_sweep_scaling`.
+  - Notebooks 3 and 4 rewritten for the new campaign: the setups and what makes the comparison fair, the four sweeps,
+    what changes with the box, the CPUs of the machine and the logic of the CPU sets; every section for both line sets,
+    guarded (`campaign.section`) so that the notebooks run with whatever records exist; the "Reading" and "Summary"
+    cells wait for the results.
+  - `versions.VALIDATED`: SkewerJAX-core `94c7c46` (the same computation as `89e8624`, the first campaign's: one figure
+    function differs). `psutil` is a dependency again (the monitor).
+
 - Notebooks 3 and 4 refer only to the runs of `results/scaling/` (Lya and Si III 1206, up to $1024^2$ skewers; the
   tables of sweep 2 at $512^2$ removed), with the versions of the codes instead of the dates of the runs. Notebook 3
   from $32^2$ skewers on.

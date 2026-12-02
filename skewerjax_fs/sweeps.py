@@ -1,41 +1,58 @@
-"""The speed and memory of SkewerJAX's stream mode against fake_spectra (notebooks 3 and 4): one run per (simulation,
-skewers per side, setup), each in a fresh process, measured stage by stage, its record stored as JSON
-(``scripts/run_scaling.py`` launches them; the notebooks only read the records, ``load_records``).
+"""The speed and memory of SkewerJAX's stream mode against fake_spectra (notebooks 3 and 4): one run per configuration
+(simulation, skewers per side, axis, line set, CPU set, setup), each in a fresh process, measured stage by stage, its
+record stored as JSON. ``skewerjax_fs.campaign`` says which configurations make the campaign and ``scripts/run_scaling.py``
+launches them (pinned to their CPUs, watched for interference); this module is the **worker** (``run``, ``main``) and
+the reading of its records (``load_records``, ``aggregate``, the stages of the figures).
 
-**The setups** (``SETUPS``), on the skewers along one axis of the box (``AXES``: x, y or z, the run's ``axis``), at the
-other two coordinates (i + 1/2) L / n (``modes.nested_grid``; ``skewer_points``), snapshot
-25, the lines Lya and Si III 1206 (``LINE_IDS``, ``FS_LINES``), pixels of ``RES_KMS`` = 3 km/s (fake_spectra's ``res``: n_v = int(v_max / res) pixels):
+**The setups** (``SETUPS``), on n^2 skewers along one axis of the box (``AXES``: x, y or z, the run's ``axis``), at
+the other two coordinates (i + 1/2) L / n (``modes.nested_grid``; ``skewer_points``), snapshot 25, the lines of the
+run's line set (``LINE_SETS``: Lyα only, or Lyα and Si III 1206), pixels of ``RES_KMS`` = 3 km/s (fake_spectra's
+``res``: n_v = int(v_max / res) pixels):
 
 * ``fake_spectra``: its ``Spectra`` with every option at its default (``res`` and the sightlines are its inputs), the
-  version of this repository (``external/fake_spectra``), 32 OpenMP threads, ``get_tau("H", 1, 1215)`` then ``get_tau("Si", 3, 1206)``;
+  version of this repository (``external/fake_spectra``), one OpenMP thread per CPU of the run's set, ``get_tau`` once
+  per line. The sightlines are handed to it **shuffled** (``order="shuffled"``, a fixed seed): its C engine gives each
+  OpenMP thread a contiguous block of the list (a static schedule), and TNG stores its outer fuzz (88 % of the gas of
+  TNG50-2) in files that are slabs of the box across x, so with the skewers in the lattice's order a few threads did
+  most of each file's work along y and z. Shuffled, every thread gets skewers from the whole box. fake_spectra computes
+  every sightline alone, so the order changes nothing in its tau (``tests/check.py`` checks it bit for bit); the
+  output stays in the shuffled order (the permutation is known), and is put back in the lattice's order only to be
+  saved, after the measurement. ``order="lattice"`` hands them over in the lattice's order (the runs of 2026-11);
 * ``skewerjax_cpu``: SkewerJAX's stream route as ``stream.snapshot_optical_depth`` runs it (``stream_cells`` then
   ``tiles_optical_depth``, called apart to time and mark them), every option at its default but three, fake_spectra's
   single-epoch box: ``a_eff`` = the snapshot's a, ``hubble_flow="linear"`` (``aH_ref`` = the snapshot's aH) and
   ``velocity_period`` = n_v dv; its frame's a(s) on n_v + 1 points along the skewer (``frame_spacing`` = L / n_v) and
-  the n_v pixels of fake_spectra; ``skewerjax.config.configure_parallel("cpu")`` (the CPU as two JAX devices, both used);
-* ``skewerjax_gpu``: the same with ``configure_parallel("gpu")``, the optical depth on the GPU.
+  the n_v pixels of fake_spectra; ``skewerjax.config.configure_parallel("cpu", threads=<the CPUs of the run's set>)``
+  (the CPU as two JAX devices, both used);
+* ``skewerjax_gpu``: the same with ``configure_parallel("gpu", ...)``, the optical depth on the GPU.
 
-**The protocol** (``run``): the snapshot dropped from the page cache before the measured run (``measure.evict_page_cache``,
-cold); SkewerJAX first compiles its kernels on the same pixels and options on min(n, 32)^2 TNG50-4 skewers (the
-warm-up, timed as ``jit_s``, marked, not part of the measured run). A sampler thread (``measure.ProcessSampler``, every
-0.05 s) records the process's anonymous and file-backed memory, the system's available memory, its CPU time, the bytes it
-reads from the disk and, for the GPU, the device memory (NVML), with a marker at every stage; a **memory guard** ends the
-process (exit ``GUARD_EXIT``) when the system's available memory falls below ``GUARD_GB``, before the machine runs out.
+**The protocol** (``run``): the launcher pins the process to the CPUs of its set (``taskset``) and gives every thread
+pool that many threads (OpenMP, numba, the pass); the snapshot is dropped from the page cache before the measured run
+(``measure.evict_page_cache``, cold). There is **no warm-up**: SkewerJAX compiles its kernels inside the measured run,
+as a user's first call does, and the time spent compiling is recorded (``CompileClock``: JAX's tracing, lowering and
+backend compilation, numba's compilation; summed over the threads, so it can overlap other work). A sampler thread
+(``measure.ProcessSampler``, every 0.05 s) records the process's anonymous and file-backed memory, the system's
+available memory, its CPU time, the bytes it reads from the disk and, for the GPU, the device memory (NVML), with a
+marker at every stage; a **memory guard** ends the process (exit ``GUARD_EXIT``) when the system's available memory
+falls below ``GUARD_GB``, before the machine runs out. Every marker and the progress of the engine are printed
+(``MARK_PREFIX``, ``PROGRESS_PREFIX``) for the launcher, which shows them (``run_scaling.py status``).
 
 **The stages** are exclusive wall times (``Stages``: entering a stage pauses the enclosing one), as finely as each code
 exposes them without changing it:
 
 * fake_spectra: ``setup`` (``Spectra``), ``io`` (every ``get_data`` read), ``physics`` (its gas physics: the density,
-  temperature, neutral fraction, mass fraction, smoothing length and velocity functions; the records before 2026-11-30
-  time each function apart, as ``physics:<function>``), ``engine`` (its C call ``_Particle_Interpolate``: the search of
-  the particles near each sightline and the tau sum together, per file) and ``other`` (the rest of ``get_tau``);
+  temperature, neutral fraction, mass fraction, smoothing length and velocity functions), ``engine`` (its C call
+  ``_Particle_Interpolate``: the search of the particles near each sightline and the tau sum together, per file) and
+  ``other`` (the rest of ``get_tau``);
 * SkewerJAX: ``setup`` (the reader), ``frame`` (``box_skewers``: a(s)), ``tiling`` (``tile_skewers``), ``pass``
   (``stream_cells``: its own split, by the threads' shares of its wall time, into ``read``, ``reach``, ``read_rest``,
   ``physics:run`` and the rest, plus its set-up and the assembly of the store), ``tiles`` (``tiles_optical_depth``: per
   tile the host's crossings and contributions, overlapped with the device's tau sum, and the device's time).
 
 ``summary_stages`` maps both onto the common stages of the figures (``COMMON_STAGES``), ``cpu_stages`` gives the CPU
-time of each from the sampler (``CPU_STAGES``). Nothing computed is stored: no skewer, tau or flux, only their sizes.
+time of each from the sampler (``CPU_STAGES``). Nothing computed is kept, unless the configuration asks for it
+(``save_tau``: the tau of every skewer, in the lattice's order, written to ``save_dir`` after the measured run, outside
+it, and flushed to the disk before the process ends).
 """
 
 from __future__ import annotations
@@ -46,6 +63,7 @@ import json
 import os
 import sys
 import tempfile
+import threading
 import time
 from collections import defaultdict
 from pathlib import Path
@@ -54,21 +72,26 @@ import numpy as np
 
 SETUPS = ("fake_spectra", "skewerjax_cpu", "skewerjax_gpu")
 SETUP_NAMES = {"fake_spectra": "fake_spectra", "skewerjax_cpu": "SkewerJAX, CPU", "skewerjax_gpu": "SkewerJAX, GPU"}
-SIDES = (2, 4, 8, 16, 32, 64, 128, 256, 512, 1024)  # sweep 1: n skewers per side, n^2 skewers
-SIDES2 = (512, 1024)  # sweep 2: the n at which the three simulations are run (where sweep 1 ran every setup)
-SIMULATIONS = ("TNG50-4", "TNG50-3", "TNG50-2")  # sweep 2, from the coarsest
-SWEEP1_SIM = "TNG50-2"
 SNAP = 25
 AXES = {"x": 1, "y": 2, "z": 3}  # the axis of the skewers: every configuration is run along each, its runs averaged
-AXIS = 2  # along y: the axis of the first runs, the default
+AXIS = 2  # along y: the default
 RES_KMS = 3.0  # fake_spectra's res: the pixels of every run
-FS_LINES = (("H", 1, 1215), ("Si", 3, 1206))  # Lya, Si III 1206: fake_spectra's get_tau, in this order
-LINE_IDS = ("HI-LyA", "SiIII-1206")  # the same lines in SkewerJAX (``LineBundle``, Lya the reference line)
+LINE_SETS = {
+    "lya": dict(name="Lyα", fake_spectra=(("H", 1, 1215),), skewerjax=("HI-LyA",)),
+    "lya_si3": dict(name="Lyα + Si III 1206", fake_spectra=(("H", 1, 1215), ("Si", 3, 1206)), skewerjax=("HI-LyA", "SiIII-1206")),
+}
+"""The lines of a run: fake_spectra's ``get_tau`` arguments, in this order, and the same lines in SkewerJAX (one
+``LineBundle``, the first the reference line)."""
+FS_LINES = LINE_SETS["lya_si3"]["fake_spectra"]  # Lya, Si III 1206 (tests/check.py)
+LINE_IDS = LINE_SETS["lya_si3"]["skewerjax"]
+ORDERS = ("shuffled", "lattice")  # the order fake_spectra receives the sightlines in
+SHUFFLE_SEED = 20261201
 TILE_SIZE = 1024  # SkewerJAX's default (stream.snapshot_optical_depth)
-WARMUP_SIM, WARMUP_SIDE = "TNG50-4", 32
 GUARD_GB = float(os.environ.get("SKEWERJAX_FS_GUARD_GB", "3.0"))  # the memory guard: the run ends below this available memory
 GUARD_EXIT = 77
 GUARD_PREFIX = "SKEWERJAX_FS_MEMORY_GUARD "
+MARK_PREFIX = "SKEWERJAX_FS_MARK "  # a stage marker: "<t> <name>"
+PROGRESS_PREFIX = "SKEWERJAX_FS_PROGRESS "  # the engine's progress: "<what> <done>/<total>"
 COMMON_STAGES = ("setup", "io", "selection", "physics", "store", "crossings", "engine", "output")
 """The stages of the time figures (``summary_stages``), in the order of the pipelines (SkewerJAX-core notebook 07):
 
@@ -100,29 +123,55 @@ def on_gpu(setup: str, stage: str) -> bool:
     return setup == "skewerjax_gpu" and stage in DEVICE_STAGES
 
 
-def run_id(sim: str, n: int, setup: str, axis: str = "y") -> str:
-    """The id of a run, and the name of its record file: e.g. ``TNG50-2_n0256_y_skewerjax_gpu``."""
+def run_id(sim: str, n: int, setup: str, axis: str = "y", lines: str = "lya_si3", cpus: str = "all") -> str:
+    """The identifier of a run, its record's file name: ``<sim>_n<nnnn>_<axis>_<lines>_<cpus>_<setup>``."""
     if setup not in SETUPS:
         raise ValueError(f"setup must be one of {SETUPS}, got {setup!r}.")
     if axis not in AXES:
         raise ValueError(f"axis must be one of {tuple(AXES)}, got {axis!r}.")
-    return f"{sim}_n{int(n):04d}_{axis}_{setup}"
+    if lines not in LINE_SETS:
+        raise ValueError(f"lines must be one of {tuple(LINE_SETS)}, got {lines!r}.")
+    return f"{sim}_n{int(n):04d}_{axis}_{lines}_{cpus}_{setup}"
 
 
-def run_config(sim: str, n: int, setup: str, axis: str = "y", sweeps=()) -> dict:
-    """The configuration of one run."""
+def run_config(
+    sim: str,
+    n: int,
+    setup: str,
+    axis: str = "y",
+    *,
+    lines: str = "lya_si3",
+    cpus: str = "all",
+    cpu_list=None,
+    order: str = "shuffled",
+    save_tau: bool = False,
+    save_dir: str | None = None,
+    sweeps=(),
+) -> dict:
+    """The configuration of one run (the worker's input, stored in its record). ``cpus``: the name of its CPU set
+    (``campaign.CPU_SETS``), ``cpu_list`` its logical CPUs (the launcher pins the process to them); ``order``: the order
+    fake_spectra receives the sightlines in (``ORDERS``); ``save_tau``: write the tau of every skewer to ``save_dir``."""
+    if order not in ORDERS:
+        raise ValueError(f"order must be one of {ORDERS}, got {order!r}.")
     return dict(
-        id=run_id(sim, n, setup, axis),
+        id=run_id(sim, n, setup, axis, lines, cpus),
         sim=sim,
         snap=SNAP,
         n=int(n),
         n_skewers=int(n) ** 2,
         setup=setup,
         axis=axis,
+        lines=lines,
+        line_ids=list(LINE_SETS[lines]["skewerjax"]),
+        cpus=cpus,
+        cpu_list=None if cpu_list is None else [int(c) for c in cpu_list],
+        order=order if setup == "fake_spectra" else None,
+        seed=SHUFFLE_SEED if setup == "fake_spectra" and order == "shuffled" else None,
         res_kms=RES_KMS,
-        lines=list(LINE_IDS),
         tile_size=TILE_SIZE,
-        sweeps=list(sweeps),
+        save_tau=bool(save_tau),
+        save_dir=None if save_dir is None else str(save_dir),
+        sweeps=sorted(set(sweeps)),
     )
 
 
@@ -135,6 +184,12 @@ def skewer_points(n: int, box: float, axis: str = "y") -> np.ndarray:
     cofm = np.zeros((U.size, 3))
     cofm[:, [k for k in range(3) if k != AXES[axis] - 1]] = np.column_stack([U, V])
     return cofm
+
+
+def shuffle_order(n_skewers: int, seed: int = SHUFFLE_SEED) -> np.ndarray:
+    """The permutation fake_spectra's sightlines are handed over in: sightline i of its list is skewer ``perm[i]`` of the
+    lattice."""
+    return np.random.default_rng(int(seed)).permutation(int(n_skewers))
 
 
 # --------------------------------------------------------------------------- the exclusive stage timer
@@ -187,6 +242,57 @@ class Stages:
                 setattr(obj, attr, f) if own else delattr(obj, attr)
 
 
+# --------------------------------------------------------------------------- the time spent compiling
+class CompileClock:
+    """The seconds this process spends compiling, from the codes' own events: JAX's tracing, lowering to MLIR and the
+    backend's compilation (``jax.monitoring`` duration events ``/jax/core/compile/*``) and numba's compilation (the
+    outermost ``numba:compile`` events of each thread). Summed over the threads that compile (the tiles' host threads
+    compile numba and JAX kernels while others work), so the total can exceed the wall time it adds to the run.
+    Create it once the codes are imported and before they compile (``run``)."""
+
+    def __init__(self):
+        self.s, self.n = defaultdict(float), defaultdict(int)
+        self._lock = threading.Lock()
+        self._tl = threading.local()
+        import jax.monitoring as jm
+
+        jm.register_event_duration_secs_listener(self._jax)
+        try:
+            from numba.core import event as ev
+
+            clock = self
+
+            class _Numba(ev.Listener):
+                def on_start(self, event):
+                    d = getattr(clock._tl, "depth", 0)
+                    if d == 0:
+                        clock._tl.t0 = time.perf_counter()
+                    clock._tl.depth = d + 1
+
+                def on_end(self, event):
+                    clock._tl.depth = getattr(clock._tl, "depth", 1) - 1
+                    if clock._tl.depth == 0:
+                        clock._add("numba", time.perf_counter() - clock._tl.t0)
+
+            ev.register("numba:compile", _Numba())
+        except Exception:  # noqa: BLE001 - numba without its event API: JAX's part only
+            pass
+
+    def _add(self, key: str, seconds: float):
+        with self._lock:
+            self.s[key] += float(seconds)
+            self.n[key] += 1
+
+    def _jax(self, event: str, duration: float, **_):
+        if event.startswith("/jax/core/compile/"):
+            self._add("jax:" + event.rsplit("/", 1)[-1].replace("_duration", ""), duration)
+
+    def summary(self) -> dict:
+        with self._lock:
+            s, n = dict(self.s), dict(self.n)
+        return dict(total_s=float(sum(s.values())), seconds=s, events=n)
+
+
 # --------------------------------------------------------------------------- the sampler with its guard
 def guarded_sampler(gpu: bool = False, jax_gpu=None, guard_GB: float = GUARD_GB):
     """A ``measure.ProcessSampler`` that also ends the process (exit ``GUARD_EXIT``, a line ``GUARD_PREFIX`` + JSON on
@@ -214,12 +320,23 @@ def guarded_sampler(gpu: bool = False, jax_gpu=None, guard_GB: float = GUARD_GB)
     return Guarded(gpu=gpu, jax_gpu=jax_gpu)
 
 
+def _progress(what: str, done: int, total: int) -> None:
+    sys.__stdout__.write(f"{PROGRESS_PREFIX}{what} {int(done)}/{int(total)}\n")
+    sys.__stdout__.flush()
+
+
 # --------------------------------------------------------------------------- the two codes
-def run_fake_spectra(c: dict, snap_base, H, T: Stages) -> dict:
-    """fake_spectra on the skewers (module docstring): its facts and the C engine's calls (particles, seconds)."""
+def run_fake_spectra(c: dict, snap_base, H, T: Stages, keep: bool = False) -> tuple:
+    """fake_spectra on the skewers (module docstring): (its facts and the C engine's calls (particles, seconds), the tau
+    of every skewer in the lattice's order (lines, N, n_v) when ``keep``, else None)."""
     from fake_spectra.spectra import Spectra
 
+    lines = LINE_SETS[c.get("lines", "lya_si3")]["fake_spectra"]
     cofm = skewer_points(int(c["n"]), H.box_cMpc, c.get("axis", "y")) / H.code_length_cMpc  # [ckpc/h]
+    order = c.get("order") or "lattice"
+    perm = shuffle_order(len(cofm), c.get("seed") or SHUFFLE_SEED) if order == "shuffled" else None
+    if perm is not None:
+        cofm = cofm[perm]  # sightline i is skewer perm[i] of the lattice
     axis = np.full(len(cofm), AXES[c.get("axis", "y")], dtype=np.int32)
     calls = []
     with tempfile.TemporaryDirectory(prefix="fs_sweeps_") as work, contextlib.redirect_stdout(io.StringIO()):
@@ -228,12 +345,16 @@ def run_fake_spectra(c: dict, snap_base, H, T: Stages) -> dict:
                 SNAP, str(snap_base), cofm, axis, res=c["res_kms"], savefile="t.hdf5", savedir=work, reload_file=True, quiet=True
             )
         engine = fs._do_interpolation_work
+        total = int(fs.snapshot_set.get_n_segments()) * len(lines)
+        out = sys.__stdout__  # fake_spectra's prints are swallowed; the progress goes to the launcher
 
         def counted(pos, *a, **k):  # the particles handed to the C engine, file by file
             t0 = time.perf_counter()
-            out = engine(pos, *a, **k)
+            res = engine(pos, *a, **k)
             calls.append((int(np.shape(pos)[0]), time.perf_counter() - t0))
-            return out
+            out.write(f"{PROGRESS_PREFIX}engine {len(calls)}/{total}\n")
+            out.flush()
+            return res
 
         fs._do_interpolation_work = counted
         snap, gas = fs.snapshot_set, fs.gasprop
@@ -251,24 +372,37 @@ def run_fake_spectra(c: dict, snap_base, H, T: Stages) -> dict:
             targets.append((gas.absnap, "get_data", "io"))
         try:
             with T.patched(*targets), T.stage("other"):
-                taus = [np.asarray(fs.get_tau(*line)) for line in FS_LINES]
+                taus = [np.asarray(fs.get_tau(*line)) for line in lines]
         finally:
             fs._do_interpolation_work = engine
-    return dict(
+    facts = dict(
         nbins=int(fs.nbins),
         dvbin=float(fs.dvbin),
         vmax=float(fs.vmax),
         kernel=int(fs.kernel_int),
         tautail=float(fs.tautail),
         n_files=int(fs.snapshot_set.get_n_segments()),
+        order=order,
         tau_bytes=int(sum(t.nbytes for t in taus)),
         tau_shape=[len(taus), *taus[0].shape],
+        tau_dtype=str(taus[0].dtype),
         engine_calls=dict(particles=[p for p, _ in calls], seconds=[round(s, 4) for _, s in calls]),
     )
+    kept = None
+    if keep:  # outside the measurement (the caller's): back to the lattice's order
+        kept = np.empty((len(taus), *taus[0].shape), dtype=taus[0].dtype)
+        for j, t in enumerate(taus):
+            if perm is None:
+                kept[j] = t
+            else:
+                kept[j][perm] = t
+    del taus, fs
+    return facts, kept
 
 
-def _skewerjax_calls(reader, n: int, devices, T: Stages, marker=None, axis: str = "y") -> tuple:
-    """SkewerJAX's stream route on n^2 skewers (module docstring), timed in ``T``: (pass info, tiles info, facts)."""
+def _skewerjax_calls(reader, n: int, devices, T: Stages, marker=None, axis: str = "y", lines: str = "lya_si3", keep=False):
+    """SkewerJAX's stream route on n^2 skewers (module docstring), timed in ``T``: (pass info, tiles info, facts, the tau
+    (lines, N, n_v) when ``keep``, else None)."""
     from skewerjax.core import LineBundle
     from skewerjax.simulations import stream as st
 
@@ -276,14 +410,24 @@ def _skewerjax_calls(reader, n: int, devices, T: Stages, marker=None, axis: str 
     L = H.box_cMpc
     nbins, dv = H.pixel_grid(RES_KMS)
     v = (np.arange(nbins) + 0.5) * dv
-    lines = LineBundle(list(LINE_IDS), ref_line_id=LINE_IDS[0])
+    ids = list(LINE_SETS[lines]["skewerjax"])
+    bundle = LineBundle(ids, ref_line_id=ids[0])
     cofm = skewer_points(n, L, axis)
     with T.stage("frame"):
         paths, frame = st.box_skewers(cofm, AXES[axis], L, H.cosmology(), H.a, frame_spacing=L / nbins)
     with T.stage("tiling"):
         tile_of = st.tile_skewers(paths, TILE_SIZE)
+    n_tiles = int(tile_of.max()) + 1
+    every = max(1, n_tiles // 50)
+    done = [0]
+
+    def on_tile(*_):  # the progress for the launcher, every ~2 % of the tiles
+        done[0] += 1
+        if done[0] % every == 0 or done[0] == n_tiles:
+            _progress("tiles", done[0], n_tiles)
+
     with T.stage("pass"):
-        store, pinfo = st.stream_cells(reader, paths, tile_of, list(lines.species_keys), {"run": {}}, marker=marker)
+        store, pinfo = st.stream_cells(reader, paths, tile_of, list(bundle.species_keys), {"run": {}}, marker=marker)
     with T.stage("tiles"):
         taus, tinfo = st.tiles_optical_depth(
             store,
@@ -292,25 +436,29 @@ def _skewerjax_calls(reader, n: int, devices, T: Stages, marker=None, axis: str 
             tile_of,
             frame,
             v,
-            lines,
+            bundle,
             velocity_period=nbins * dv,
             a_eff=float(H.a),
             hubble_flow="linear",
             aH_ref=float(H.velfac_kms_per_cMpc),
             engines={"tau": list(devices)},
+            on_tile=on_tile,
         )
     facts = dict(
         nbins=int(nbins),
         dvbin=float(dv),
         frame_points=int(np.shape(frame.s_grid)[1]),
-        n_tiles=int(tile_of.max()) + 1,
+        n_tiles=n_tiles,
         tau_bytes=int(taus["tau"].nbytes),
         tau_shape=list(taus["tau"].shape),
         tau_dtype=str(taus["tau"].dtype),
         store_bytes=int(store.nbytes),
+        store_components=store.nbytes_components(),
+        n_cells_store=int(store.n_cells),
     )
+    kept = taus["tau"] if keep else None
     del taus, store
-    return pinfo, tinfo, facts
+    return pinfo, tinfo, facts, kept
 
 
 def _pass_record(pinfo: dict) -> dict:
@@ -357,17 +505,19 @@ def _tiles_record(tinfo: dict, t_offset: float) -> dict:
         for r in rows
     ]
     tot = {k: float(sum(x[k] for x in per)) for k in ("geometry_s", "contributions_s", "wait_s", "tau_s")}
+    n_lines = max((len(x["n_contributions"]) for x in per), default=0)
     tot.update(
         n_pieces=int(sum(x["n_pieces"] for x in per)),
         n_contributions=int(sum(sum(x["n_contributions"]) for x in per)),
+        n_contributions_per_line=[int(sum(x["n_contributions"][j] for x in per)) for j in range(n_lines)],
         max_contributions_bytes=int(max((x["contributions_bytes"] for x in per), default=0)),
     )
     return dict(n_tiles=tinfo["n_tiles"], total=tot, per_tile=per)
 
 
 # --------------------------------------------------------------------------- one run
-def run(c: dict, data_dir) -> dict:
-    """Measure the run ``c`` (``run_config``) in this process (module docstring); returns its record."""
+def run(c: dict, data_dir) -> tuple:
+    """Measure the run ``c`` (``run_config``) in this process (module docstring): (its record, the tau to save or None)."""
     from skewerjax import config
     from skewerjax.simulations import ArepoHDF5Reader
 
@@ -375,7 +525,12 @@ def run(c: dict, data_dir) -> dict:
     from skewerjax_fs.versions import code_versions
 
     setup = c["setup"]
-    gpu = []
+    lines = c.get("lines", "lya_si3")
+    keep = bool(c.get("save_tau"))
+    cpus = sorted(os.sched_getaffinity(0))
+    if c.get("cpu_list") is not None and sorted(c["cpu_list"]) != cpus:
+        raise RuntimeError(f"the process runs on CPUs {cpus}, its configuration asks for {sorted(c['cpu_list'])}.")
+    gpu, clock = [], None
     if setup != "fake_spectra":
         import jax
 
@@ -383,9 +538,18 @@ def run(c: dict, data_dir) -> dict:
         gpu = config.devices("gpu")
         if setup == "skewerjax_gpu" and not gpu:
             raise RuntimeError("skewerjax_gpu needs a GPU (configure_parallel('gpu')).")
+        import skewerjax.simulations.stream  # noqa: F401 - imported before the clock: what it compiles at import is not the run's
+
+        clock = CompileClock()
     devices = gpu if setup == "skewerjax_gpu" else config.devices("cpu") if setup == "skewerjax_cpu" else []
     sampler = guarded_sampler(gpu=setup == "skewerjax_gpu", jax_gpu=gpu)
-    sampler.mark("start")
+
+    def mark(name: str):  # a stage marker, sampled and printed for the launcher (past fake_spectra's redirected stdout)
+        sampler.mark(name)
+        sys.__stdout__.write(f"{MARK_PREFIX}{sampler.now():.2f} {name}\n")
+        sys.__stdout__.flush()
+
+    mark("start")
     rec = dict(
         id=c["id"],
         config=c,
@@ -398,22 +562,18 @@ def run(c: dict, data_dir) -> dict:
         devices=[str(d) for d in devices],
         device_kinds=[getattr(d, "device_kind", None) for d in devices],
         omp_threads=os.environ.get("OMP_NUM_THREADS"),
+        numba_threads=os.environ.get("NUMBA_NUM_THREADS"),
+        cpu_set=dict(name=c.get("cpus", "all"), cpus=cpus, threads=len(cpus)),
     )
     snap_base = Path(data_dir) / c["sim"]
-    if setup != "fake_spectra":  # the warm-up: the same kernels, on TNG50-4 (not the measured run)
-        sampler.mark("warm-up")
-        t0 = time.perf_counter()
-        warm = ArepoHDF5Reader(Path(data_dir) / WARMUP_SIM, SNAP)
-        _skewerjax_calls(warm, min(int(c["n"]), WARMUP_SIDE), devices, Stages(), axis=c.get("axis", "y"))
-        rec["jit_s"] = time.perf_counter() - t0
-        del warm
     reader = ArepoHDF5Reader(snap_base, SNAP)
     snapdir = Path(reader.files[0]).parent
     evict_page_cache(snapdir)
     rec["cache_fraction"] = cache_state(snapdir)
-    T = Stages(marker=sampler.mark)
+    T = Stages(marker=mark)
     t_run = time.perf_counter()
     t_mark = sampler.now()
+    kept = None
     if setup == "fake_spectra":  # SkewerJAX's reader only gives the header (the skewers' positions): not timed
         H = reader.header
     else:
@@ -429,14 +589,17 @@ def run(c: dict, data_dir) -> dict:
         velfac=float(H.velfac_kms_per_cMpc),
     )
     if setup == "fake_spectra":
-        rec["fake_spectra"] = run_fake_spectra(c, snap_base, H, T)
+        rec["fake_spectra"], kept = run_fake_spectra(c, snap_base, H, T, keep=keep)
     else:
-        pinfo, tinfo, facts = _skewerjax_calls(reader, int(c["n"]), devices, T, marker=sampler.mark, axis=c.get("axis", "y"))
+        pinfo, tinfo, facts, kept = _skewerjax_calls(
+            reader, int(c["n"]), devices, T, marker=mark, axis=c.get("axis", "y"), lines=lines, keep=keep
+        )
         rec["pass"] = _pass_record(pinfo)
         rec["tiles"] = _tiles_record(tinfo, tinfo["t0"] - sampler.t0)
         rec["skewerjax"] = facts
-    sampler.mark("done")
+    mark("done")
     rec["wall_s"] = time.perf_counter() - t_run
+    rec["compile"] = clock.summary() if clock is not None else None
     rec["stages_s"] = dict(T.t)
     rec["stage_calls"] = dict(T.calls)
     rec["stages"] = summary_stages(rec)
@@ -466,7 +629,56 @@ def run(c: dict, data_dir) -> dict:
     rd, cpu = np.asarray(tl["read_GB"], float), np.asarray(tl["cpu_s"], float)
     rec["read_GB"] = float(rd[-1] - rd[sel][0])
     rec["cpu_s"] = float(cpu[-1] - cpu[sel][0])
-    return rec
+    save = None
+    if keep and kept is not None:
+        nbins, dv = H.pixel_grid(RES_KMS)
+        save = dict(
+            tau=kept,
+            cofm_cMpc=skewer_points(int(c["n"]), H.box_cMpc, c.get("axis", "y")),
+            v_kms=(np.arange(nbins) + 0.5) * dv,
+            meta=dict(
+                id=c["id"],
+                sim=c["sim"],
+                snap=SNAP,
+                n=int(c["n"]),
+                axis=c.get("axis", "y"),
+                line_ids=list(LINE_SETS[lines]["skewerjax"]),
+                setup=setup,
+                redshift=float(H.redshift),
+                a=float(H.a),
+                box_cMpc=float(H.box_cMpc),
+                dv_kms=float(dv),
+                config=json.dumps(c),
+                versions=json.dumps(rec["versions"]),
+            ),
+        )
+    return rec, save
+
+
+def save_tau(path, save: dict) -> dict:
+    """Write the tau of a run (``run``'s second value) to an HDF5 file at ``path``: ``tau`` (lines, N_skewers, n_v) in
+    the lattice's order (skewer i at ``cofm_cMpc[i]``, the coordinate along the axis 0), ``cofm_cMpc``, ``v_kms`` (the
+    pixels' centres) and the run's metadata as attributes; written to a temporary name, flushed to the disk (fsync, so
+    that no write-back reaches the next run) and renamed. Returns dict(path, bytes, seconds)."""
+    import h5py
+
+    t0 = time.perf_counter()
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".hdf5.tmp")
+    with h5py.File(tmp, "w") as f:
+        f.create_dataset("tau", data=save["tau"])
+        f.create_dataset("cofm_cMpc", data=save["cofm_cMpc"])
+        f.create_dataset("v_kms", data=save["v_kms"])
+        for k, v in save["meta"].items():
+            f.attrs[k] = v
+    fd = os.open(tmp, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    os.replace(tmp, path)
+    return dict(path=str(path), bytes=int(path.stat().st_size), seconds=time.perf_counter() - t0)
 
 
 # --------------------------------------------------------------------------- the stages of the figures
@@ -549,35 +761,48 @@ def gpu_seconds(rec: dict) -> float | None:
     return float(rec["tiles"]["total"]["tau_s"]) if rec["config"]["setup"] == "skewerjax_gpu" else None
 
 
+def compile_seconds(rec: dict) -> float | None:
+    """The seconds a SkewerJAX run spent compiling (``CompileClock``'s total, summed over threads), None for fake_spectra
+    or a record without it."""
+    c = rec.get("compile")
+    return None if not c else float(c.get("total_s", 0.0))
+
+
+def threads_of(rec: dict) -> int:
+    """The threads a run was given: the CPUs of its set."""
+    cs = rec.get("cpu_set") or {}
+    return int(cs.get("threads") or len((rec.get("machine") or {}).get("cpu_set") or []) or 32)
+
+
 # --------------------------------------------------------------------------- the records
 def load_records(folder) -> dict:
     """{id: record} of every record file (``<id>.json``) in ``folder``, the common stages of each run recomputed from its
     measured ones (``summary_stages``)."""
     out = {}
     for p in sorted(Path(folder).glob("*.json")):
-        with open(p) as f:
-            r = json.load(f)
+        try:
+            with open(p) as f:
+                r = json.load(f)
+        except (OSError, json.JSONDecodeError):
+            continue
+        if not isinstance(r, dict) or "id" not in r:
+            continue
         if r.get("status") == "ok" and "stages_s" in r:
             r["stages"] = summary_stages(r)  # from the measured stages, in this version's common stages
         out[r["id"]] = r
     return out
 
 
-def _ran(records: dict, sim: str, n: int, setup: str) -> bool:
-    """Whether ``setup`` ran (status ok) at (sim, n) along at least one axis."""
-    return any(records.get(run_id(sim, n, setup, ax), {}).get("status") == "ok" for ax in AXES)
-
-
-def sweep1_sides_ok(records: dict, sim: str = SWEEP1_SIM, sides=SIDES) -> list:
-    """The n of sweep 1 at which every setup ran (status ok along at least one axis)."""
-    return [n for n in sides if all(_ran(records, sim, n, s) for s in SETUPS)]
-
-
-def sweep2_side(records: dict, sides=SIDES2) -> int | None:
-    """The n of sweep 2 that the notebooks show: the largest of ``sides`` at which every setup ran in every simulation,
-    or None."""
-    ok = [n for n in sides if all(_ran(records, sim, n, s) for sim in SIMULATIONS for s in SETUPS)]
-    return max(ok) if ok else None
+def interference(rec: dict) -> dict:
+    """What the launcher's monitor saw around a run (``monitor.InterferenceMonitor``'s summary): dict(flagged, reasons,
+    ...); flagged False when the record has none."""
+    env = rec.get("environment") or {}
+    mon = env.get("monitor") or {}
+    return dict(
+        flagged=bool(mon.get("flagged", False)),
+        reasons=list(mon.get("reasons", [])),
+        **{k: v for k, v in mon.items() if k not in ("flagged", "reasons")},
+    )
 
 
 MEMORY_STAGES = ("setup", "read", "assembly", "engine", "other")
@@ -645,7 +870,8 @@ def aggregate(runs: list) -> dict:
     of the runs' (``_mean_tree``), their CPU-time and memory stages computed first and averaged (``derived``, which
     ``cpu_stages`` and ``stage_memory`` then return); lists (the timelines) from the run along y, or the
     first. Plus ``runs`` {axis: record}, ``n_runs`` and ``spread``: (min, max) over the runs of the total wall time
-    (``wall``), the CPU time (``cpu_s``) and the peak anonymous memory (``anon_GB``)."""
+    (``wall``), the CPU time (``cpu_s``) and the peak anonymous memory (``anon_GB``); ``flagged``: the axes whose run the
+    launcher's monitor flagged (``interference``)."""
     runs = sorted(runs, key=lambda r: "yxz".index(r["config"].get("axis", "y")))
     for r in runs:
         if "derived" not in r:
@@ -660,58 +886,33 @@ def aggregate(runs: list) -> dict:
             cpu_s=rng(lambda r: r["cpu_s"]),
             anon_GB=rng(lambda r: r["peak"]["anon_GB"]),
         ),
+        flagged=[r["config"].get("axis", "y") for r in runs if interference(r)["flagged"]],
     )
     return out
-
-
-def sweep_table(records: dict, sweep: int, n2: int | None = None) -> list:
-    """The configurations of a sweep, in the order of its parameter: [dict(x, label, sim, n, records {setup: the mean of
-    its runs along the axes with status ok (``aggregate``)}, missing {setup: status, when no run is ok}, failed {setup:
-    {axis: status} of its runs that are not ok})]. Sweep 1: n of ``SWEEP1_SIM``; sweep 2: the simulations at ``n2``
-    (default ``sweep2_side``), by their cells."""
-    if sweep == 1:
-        keys = [(SWEEP1_SIM, n) for n in SIDES]
-    else:
-        n2 = n2 or sweep2_side(records)
-        if n2 is None:
-            return []
-        keys = [(sim, n2) for sim in SIMULATIONS]
-    rows = []
-    for sim, n in keys:
-        recs, miss, failed = {}, {}, {}
-        for s in SETUPS:
-            got = {ax: records[run_id(sim, n, s, ax)] for ax in AXES if run_id(sim, n, s, ax) in records}
-            ok = [r for r in got.values() if r.get("status") == "ok"]
-            bad = {ax: r.get("status") for ax, r in got.items() if r.get("status") != "ok"}
-            if ok:
-                recs[s] = aggregate(ok)
-            else:
-                miss[s] = next(iter(bad.values()), "pending")
-            if bad:
-                failed[s] = bad
-        if not recs and all(v == "pending" for v in miss.values()):
-            continue
-        n_gas = next((r["snapshot"]["n_gas"] for r in recs.values()), None)
-        x = n * n if sweep == 1 else n_gas
-        label = f"{n} x {n} = {n * n:,} skewers" if sweep == 1 else f"{sim}: {n_gas:,} cells" if n_gas else sim
-        rows.append(dict(x=x, label=label, sim=sim, n=n, records=recs, missing=miss, failed=failed))
-    return sorted(rows, key=lambda r: (r["x"] is None, r["x"] or 0))
 
 
 def main(argv=None):  # the worker: one run in its own process, its record as JSON on the last line of its output
     import argparse
 
-    ap = argparse.ArgumentParser(description="One run of the scaling sweeps (a worker).")
+    ap = argparse.ArgumentParser(description="One run of the scaling campaign (a worker; scripts/run_scaling.py launches it).")
     ap.add_argument("config", help="the configuration, JSON (run_config)")
     ap.add_argument("--data", required=True, help="the folder of the simulations ($SKEWERJAX_DATA)")
     a = ap.parse_args(argv)
     c = json.loads(a.config)
     from skewerjax import config
 
-    config.configure_parallel("gpu" if c["setup"] == "skewerjax_gpu" else "cpu")  # before anything imports JAX
+    threads = len(os.sched_getaffinity(0))  # the CPUs the launcher pinned this process to
+    config.configure_parallel("gpu" if c["setup"] == "skewerjax_gpu" else "cpu", threads=threads)  # before JAX is imported
     from skewerjax_fs.measure import emit_record
 
-    emit_record(run(c, a.data))
+    rec, save = run(c, a.data)
+    if save is not None:  # after the measured run, outside it
+        try:
+            rec["saved"] = save_tau(Path(c.get("save_dir") or ".") / f"{c['id']}.hdf5", save)
+        except Exception as e:  # noqa: BLE001 - the measurement stands; the failed save is recorded
+            rec["saved"] = dict(error=f"{type(e).__name__}: {e}")
+        del save
+    emit_record(rec)
 
 
 if __name__ == "__main__":

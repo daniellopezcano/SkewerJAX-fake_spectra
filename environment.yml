@@ -30,6 +30,7 @@ dependencies:
       - exojax==2.2.2
       - numba==0.68.1
       - nvidia-ml-py==13.615.71              # NVML: the GPU memory of a run
+      - psutil==7.2.1                        # the launcher's watch over the machine (skewerjax_fs.monitor)
       - jupyter==1.1.1
       - ipykernel==7.4.0
       - nbconvert==7.17.2

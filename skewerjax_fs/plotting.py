@@ -5,8 +5,12 @@ palette, the colour maps, the labels, the panel letters):
   ``calculation_curves``;
 * notebook 2 (the default against the matched mode): ``plot_switch``, and ``plot_dag``, the architecture of this
   repository (``dag.FS_DAG``: SkewerJAX-core's pipeline with fake_spectra as the external reference);
-* notebook 3 (time): ``plot_sweep_stages``, ``plot_sweep_scaling``, ``plot_sweep_cpu``;
+* notebook 3 (time): ``plot_sweep_stages``, ``plot_sweep_scaling``, ``plot_sweep_cpu``, ``plot_sweep_threads`` (the
+  CPU sets), ``plot_line_sets`` (Lyα against Lyα + Si III);
 * notebook 4 (memory): ``plot_sweep_timelines``, ``plot_sweep_memory_stages``, ``plot_sweep_memory_scaling``.
+
+The sweep figures take the rows of ``campaign.rows`` (one per configuration: ``x``, ``label``, ``tick``, ``records``
+{setup: the mean of its runs}, ``missing``).
 
 Import the style from ``skewerjax.utils.plotting`` and the figures from here; the theme's colours (``FG``, ``BG``,
 ``DIM``) follow ``use_style`` in both modules."""
@@ -527,11 +531,11 @@ def _gpu_patch():
 
 
 def plot_sweep_stages(rows: list, *, figsize=None):
-    """Where the time goes, one row per configuration of a sweep (notebook 3; ``sweeps.sweep_table``): (a) the wall time
+    """Where the time goes, one row per configuration of a sweep (notebook 3; ``campaign.rows``): (a) the wall time
     of each setup stacked by stage (``sweeps.COMMON_STAGES``) on a time axis shared by every row, the stages that ran on
     the GPU hatched, and after each bar its total, its JIT warm-up and its speed-up over fake_spectra; (b) each stage's
     share. A setup without a record says why. Returns (fig, axs (n, 2))."""
-    from skewerjax_fs.sweeps import COMMON_STAGES, SETUPS, on_gpu
+    from skewerjax_fs.sweeps import COMMON_STAGES, SETUPS, compile_seconds, on_gpu
 
     n = len(rows)
     fig, axs = plt.subplots(
@@ -582,12 +586,14 @@ def plot_sweep_stages(rows: list, *, figsize=None):
                     seen.add(lab)
                     left += w
                 if not frac:
-                    jit = recs[setup].get("jit_s")
+                    jit = recs[setup].get("jit_s")  # the first campaign: a warm-up apart
+                    comp = compile_seconds(recs[setup])  # this campaign: compiling inside the run
+                    extra = f" (+{jit:.2g} s JIT)" if jit else (f" (incl. {comp:.2g} s compiling)" if comp else "")
                     speed = "" if setup == "fake_spectra" or ref is None else f": {ref / tot[setup]:.3g}x faster"
                     ax.text(
                         left,
                         i,
-                        f" {_fmt_s(tot[setup])}" + (f" (+{jit:.2g} s JIT)" if jit else "") + speed,
+                        f" {_fmt_s(tot[setup])}" + extra + speed,
                         va="center",
                         ha="left",
                         fontsize=FONT_MIN["legend"],
@@ -678,16 +684,29 @@ def _plain_log_ticks(ax):
     ax.yaxis.set_minor_formatter(f)
 
 
-def plot_sweep_scaling(rows: list, *, xlabel: str, per: str = "skewer", figsize=(22, 13)):
+def _row_ticks(axes, rows, ticks: bool):
+    """The sweep's own tick labels (``row["tick"]``, e.g. the CPU sets) at its points, on a log axis."""
+    if not ticks:
+        return
+    x = [float(r["x"]) for r in rows]
+    for ax in axes:
+        ax.xaxis.set_major_locator(mpl.ticker.FixedLocator(x))
+        ax.xaxis.set_major_formatter(mpl.ticker.FixedFormatter([r.get("tick", "") for r in rows]))
+        ax.xaxis.set_minor_locator(mpl.ticker.NullLocator())
+
+
+def plot_sweep_scaling(rows: list, *, xlabel: str, per: str = "skewer", per_value=None, ticks: bool = False, figsize=(22, 13)):
     """How each stage and the total scale along a sweep (notebook 3): (a)-(c) one panel per setup on a shared time axis,
     every stage of ``sweeps.COMMON_STAGES`` (above 1 % of the total somewhere) and the total against the sweep's
     parameter, log-log, with the slope of each, the stage on the GPU dashed with triangles, and in (b), (c) fake_spectra's
     total as a wide grey line for reference; (d) the totals of the three
     setups, the min-max over the runs along the axes as bars (``sweeps.aggregate``); (e) the speed-ups of SkewerJAX over
-    fake_spectra; (f) the total per unit of the parameter (``per``: e.g. per skewer). Returns (fig, axs (2, 3))."""
+    fake_spectra; (f) the total per unit (``per``, its amount ``per_value(row)``; default the parameter itself, e.g. per
+    skewer). ``ticks``: label the points with the rows' own ticks (``row["tick"]``). Returns (fig, axs (2, 3))."""
     from skewerjax_fs.sweeps import COMMON_STAGES, SETUPS, on_gpu
 
     x = np.array([row["x"] for row in rows], dtype=float)
+    unit = x if per_value is None else np.array([float(per_value(row)) for row in rows])
     fig, axs = plt.subplots(2, 3, figsize=figsize, layout="constrained", sharex=True)
     panels = list(axs.ravel())
     _share_y(panels[:3])
@@ -721,7 +740,7 @@ def plot_sweep_scaling(rows: list, *, xlabel: str, per: str = "skewer", figsize=
         kw = dict(color=st["color"], marker=st["marker"], ls=st["ls"], lw=st["lw"], ms=8)
         panels[3].plot(x, tot[setup], label=st["name"] + _log_slope_label(x, tot[setup]), **kw)
         _spread_bars(panels[3], x, rows, setup, "wall")
-        panels[5].plot(x, tot[setup] / x, label=st["name"], **kw)
+        panels[5].plot(x, tot[setup] / unit, label=st["name"], **kw)
         if setup != "fake_spectra":
             panels[4].plot(x, tot["fake_spectra"] / tot[setup], label=st["name"], **kw)
     panels[3].set_title("total", fontsize=FONT_MIN["title"])
@@ -738,21 +757,28 @@ def plot_sweep_scaling(rows: list, *, xlabel: str, per: str = "skewer", figsize=
     _plain_log_ticks(panels[4])
     for k in (0, 1, 2, 3, 5):  # every time axis (not the speed-ups)
         time_marks(panels[k], "y")
+    _row_ticks(panels, rows, ticks)
     add_panel_letters(panels)
     return fig, axs
 
 
-def plot_sweep_cpu(rows: list, *, xlabel: str, threads: int = 32, figsize=(22, 13)):
+def plot_sweep_cpu(rows: list, *, xlabel: str, threads=32, ticks: bool = False, figsize=(22, 13)):
     """The machine time along a sweep (notebook 3): the CPU time of each process (user + system, summed over its
     threads; ``sweeps.cpu_stages``), in the layout of ``plot_sweep_scaling``. (a)-(c) one panel per setup on a shared
     axis: every stage of ``sweeps.CPU_STAGES``, the total, and ``threads`` x the wall time (the machine the run held,
     dotted); for the GPU setup, the wall time of the tau sum (dashed triangles: the host's planning and packing and the
     GPU's kernels, ``sweeps.gpu_seconds``), whose kernels are not CPU time;
     (d) the total CPU time of the three setups, with the min-max over the runs along the axes; (e) fake_spectra's CPU time over SkewerJAX's (> 1: SkewerJAX uses less);
-    (f) the cores busy on average, CPU time over wall time, out of ``threads``. Returns (fig, axs (2, 3))."""
-    from skewerjax_fs.sweeps import CPU_STAGES, SETUPS, cpu_stages, gpu_seconds
+    (f) the cores busy on average, CPU time over wall time, out of ``threads`` (a number, or "rows": each row's own,
+    ``sweeps.threads_of``, for the CPU sweep). ``ticks``: the rows' own tick labels. Returns (fig, axs (2, 3))."""
+    from skewerjax_fs.sweeps import CPU_STAGES, SETUPS, cpu_stages, gpu_seconds, threads_of
 
     x = np.array([row["x"] for row in rows], dtype=float)
+    if threads == "rows":
+        thr = np.array([threads_of(next(iter(row["records"].values()))) if row["records"] else np.nan for row in rows], float)
+    else:
+        thr = np.full(x.size, float(threads))
+    tmax = float(np.nanmax(thr)) if thr.size else 32.0
     fig, axs = plt.subplots(2, 3, figsize=figsize, layout="constrained", sharex=True)
     panels = list(axs.ravel())
     _share_y(panels[:3])
@@ -770,7 +796,14 @@ def plot_sweep_cpu(rows: list, *, xlabel: str, threads: int = 32, figsize=(22, 1
             g = _series(rows, setup, lambda r: gpu_seconds(r) or np.nan)
             _stage_line(ax, x, g, "engine", setup, r"$\tau$ sum, wall time (host and GPU)" + _log_slope_label(x, g), True)
         ax.plot(x, cpu[setup], color=FG, lw=3.0, marker="D", ms=7, label="total CPU time" + _log_slope_label(x, cpu[setup]))
-        ax.plot(x, threads * wall[setup], color=FG, lw=1.8, ls=":", label=f"{threads} x the wall time")
+        ax.plot(
+            x,
+            thr * wall[setup],
+            color=FG,
+            lw=1.8,
+            ls=":",
+            label=("threads" if threads == "rows" else f"{threads:g}") + " x the wall time",
+        )
         ax.set_title(_setup_name(setup), fontsize=FONT_MIN["title"])
     for setup in SETUPS:
         st = SWEEP_SETUP_STYLES[setup]
@@ -784,8 +817,11 @@ def plot_sweep_cpu(rows: list, *, xlabel: str, threads: int = 32, figsize=(22, 1
     panels[4].set_title("CPU time, SkewerJAX / fake_spectra\n(> 1: SkewerJAX uses more)", fontsize=FONT_MIN["title"])
     panels[4].axhline(1.0, color=DIM, lw=1.2)
     panels[5].set_title("cores busy on average:\nCPU time / wall time", fontsize=FONT_MIN["title"])
-    panels[5].axhline(threads, color=DIM, lw=1.2, ls="-.")
-    panels[5].text(x[0], threads, f" {threads} threads", va="bottom", ha="left", color=DIM, fontsize=FONT_MIN["legend"])
+    if threads == "rows":
+        panels[5].plot(x, thr, color=DIM, lw=1.4, ls="-.", marker="_", ms=14, label="the threads of the set")
+    else:
+        panels[5].axhline(threads, color=DIM, lw=1.2, ls="-.")
+        panels[5].text(x[0], threads, f" {threads:g} threads", va="bottom", ha="left", color=DIM, fontsize=FONT_MIN["legend"])
     for k, ax in enumerate(panels):
         ax.set_xscale("log")
         if k != 5:
@@ -796,8 +832,150 @@ def plot_sweep_cpu(rows: list, *, xlabel: str, threads: int = 32, figsize=(22, 1
     for k, ax in enumerate(panels):
         _legend(ax, loc="lower right" if k <= 3 else "best", fontsize=FONT_MIN["legend"] - (1 if k < 3 else 0))
     _plain_log_ticks(panels[4])
-    panels[5].set_ylim(0.0, threads * 1.15)
+    panels[5].set_ylim(0.0, tmax * 1.15)
+    _row_ticks(panels, rows, ticks)
     add_panel_letters(panels)
+    return fig, axs
+
+
+def plot_sweep_threads(rows: list, *, figsize=(22, 13)):
+    """How each setup scales with the CPUs it is given (notebook 3, sweep D; ``campaign.rows(records, "D")``, x = the
+    threads of the set, labelled by the set): (a)-(c) one panel per setup, the wall time of every stage of
+    ``sweeps.COMMON_STAGES`` (above 1 % of the total somewhere) and the total, with the ideal scaling of the total from the
+    smallest set (time x threads_0 / threads, dotted); (d) the totals of the three setups with the min-max over the runs
+    along the axes; (e) the speed-up of each setup over its own smallest set, against the ideal (threads / threads_0) and
+    the ideal by physical cores (cores / cores_0: a hyperthread is not a core); (f) SkewerJAX's speed-up over fake_spectra
+    on each set. Returns (fig, axs (2, 3))."""
+    from skewerjax_fs.campaign import CPU_SETS
+    from skewerjax_fs.sweeps import COMMON_STAGES, SETUPS, on_gpu
+
+    x = np.array([row["x"] for row in rows], dtype=float)
+    cores = np.array([CPU_SETS.get(row.get("cpus"), {}).get("cores", np.nan) for row in rows], dtype=float)
+    fig, axs = plt.subplots(2, 3, figsize=figsize, layout="constrained", sharex=True)
+    panels = list(axs.ravel())
+    _share_y(panels[:3])
+    for ax in panels:
+        _keep_corner_free(ax)
+    tot = {s: _series(rows, s, lambda r: sum(r["stages"].values())) for s in SETUPS}
+    for ax, setup in zip(panels[:3], SETUPS):
+        for k in COMMON_STAGES:
+            y = _series(rows, setup, lambda r, k=k: r["stages"].get(k, 0.0))
+            if not np.any(y > 0.01 * np.nanmax(tot[setup], initial=0)):
+                continue
+            _stage_line(ax, x, y, k, setup, SWEEP_STAGE_SHORT[k] + _log_slope_label(x, y, last=len(x)), on_gpu(setup, k))
+        ax.plot(x, tot[setup], color=FG, lw=3.0, marker="D", ms=7, label="total" + _log_slope_label(x, tot[setup], last=len(x)))
+        if np.isfinite(tot[setup][0]):
+            ax.plot(x, tot[setup][0] * x[0] / x, color=FG, lw=1.6, ls=":", label=f"ideal from {rows[0].get('cpus')}: x threads")
+        ax.set_title(_setup_name(setup), fontsize=FONT_MIN["title"])
+        ax.set_yscale("log")
+        _legend(ax, loc="lower left", fontsize=FONT_MIN["legend"] - 1)
+    _room_below(panels[:3], 2.0)
+    for setup in SETUPS:
+        st = SWEEP_SETUP_STYLES[setup]
+        kw = dict(color=st["color"], marker=st["marker"], ls=st["ls"], lw=st["lw"], ms=8)
+        panels[3].plot(x, tot[setup], label=st["name"], **kw)
+        _spread_bars(panels[3], x, rows, setup, "wall")
+        panels[4].plot(x, tot[setup][0] / tot[setup], label=st["name"], **kw)
+        if setup != "fake_spectra":
+            panels[5].plot(x, tot["fake_spectra"] / tot[setup], label=st["name"], **kw)
+    panels[4].plot(x, x / x[0], color=FG, ls=":", lw=1.6, label="ideal: x threads")
+    if np.all(np.isfinite(cores)):
+        panels[4].plot(x, cores / cores[0], color=DIM, ls="--", lw=1.6, label="ideal: x physical cores")
+    panels[3].set_title("total", fontsize=FONT_MIN["title"])
+    panels[4].set_title(f"speed-up over its own {rows[0].get('cpus')} run", fontsize=FONT_MIN["title"])
+    panels[5].set_title("speed-up over fake_spectra (> 1: faster)", fontsize=FONT_MIN["title"])
+    panels[5].axhline(1.0, color=DIM, lw=1.2)
+    for ax in panels[3:]:
+        _legend(ax, loc="best", fontsize=FONT_MIN["legend"])
+    for k, ax in enumerate(panels):
+        ax.set_xscale("log")
+        ax.set_yscale("log")
+        ax.set_xlabel(
+            "CPU set (" + ", ".join(f"{CPU_SETS[r['cpus']]['threads']}" for r in rows if r.get("cpus") in CPU_SETS) + " threads)"
+            if k >= 3
+            else ""
+        )
+        ax.set_ylabel({4: "speed-up", 5: "speed-up"}.get(k, "wall time [s]"))
+    for k in (4, 5):
+        _plain_log_ticks(panels[k])
+    for k in (0, 1, 2, 3):
+        time_marks(panels[k], "y")
+    _row_ticks(panels, rows, True)
+    add_panel_letters(panels)
+    return fig, axs
+
+
+def plot_line_sets(rows_by_lines: dict, *, xlabel: str, ticks: bool = False, figsize=(22, 7.5)):
+    """Lyα alone against Lyα + Si III along a sweep (notebook 3; ``rows_by_lines`` {line set: ``campaign.rows``}): (a) the
+    total of every setup for each line set (solid: both lines, dashed: Lyα); (b) what the second line costs each setup,
+    total(Lyα + Si III) / total(Lyα); (c) SkewerJAX's speed-up over fake_spectra for each line set. Returns (fig, axs (3,))."""
+    from skewerjax_fs.sweeps import LINE_SETS, SETUPS
+
+    keys = [k for k in ("lya_si3", "lya") if k in rows_by_lines and rows_by_lines[k]]
+    if len(keys) < 2:
+        raise ValueError("both line sets are needed (Lyα and Lyα + Si III)")
+    fig, axs = plt.subplots(1, 3, figsize=figsize, layout="constrained", sharex=True)
+    ls_of = {"lya_si3": "-", "lya": "--"}
+    common = sorted(set(r["x"] for r in rows_by_lines[keys[0]]) & set(r["x"] for r in rows_by_lines[keys[1]]))
+    pick = {k: [r for r in rows_by_lines[k] if r["x"] in common] for k in keys}
+    x = np.array(common, dtype=float)
+    tot = {k: {s: _series(pick[k], s, lambda r: sum(r["stages"].values())) for s in SETUPS} for k in keys}
+    for setup in SETUPS:
+        st = SWEEP_SETUP_STYLES[setup]
+        for k in keys:
+            axs[0].plot(
+                x,
+                tot[k][setup],
+                color=st["color"],
+                marker=st["marker"],
+                ls=ls_of[k],
+                lw=2.2,
+                ms=7,
+                label=f"{st['name']}: {LINE_SETS[k]['name']}",
+            )
+        axs[1].plot(
+            x,
+            tot["lya_si3"][setup] / tot["lya"][setup],
+            color=st["color"],
+            marker=st["marker"],
+            ls="-",
+            lw=2.2,
+            ms=8,
+            label=st["name"],
+        )
+        if setup != "fake_spectra":
+            for k in keys:
+                axs[2].plot(
+                    x,
+                    tot[k]["fake_spectra"] / tot[k][setup],
+                    color=st["color"],
+                    marker=st["marker"],
+                    ls=ls_of[k],
+                    lw=2.2,
+                    ms=8,
+                    label=f"{st['name']}: {LINE_SETS[k]['name']}",
+                )
+    axs[0].set_title("total", fontsize=FONT_MIN["title"])
+    axs[1].set_title("the second line: total(Lyα + Si III) / total(Lyα)", fontsize=FONT_MIN["title"])
+    axs[1].axhline(1.0, color=DIM, lw=1.2)
+    axs[1].axhline(2.0, color=DIM, lw=1.2, ls=":")
+    r = np.concatenate([tot["lya_si3"][s] / tot["lya"][s] for s in SETUPS])
+    top = max(2.3, float(np.nanmax(r)) * 1.08) if np.any(np.isfinite(r)) else 2.3
+    axs[1].set_ylim(0.9, top)
+    axs[1].text(x[-1], 2.0, "2: a second full run ", va="bottom", ha="right", color=DIM, fontsize=FONT_MIN["legend"])
+    axs[2].set_title("speed-up over fake_spectra", fontsize=FONT_MIN["title"])
+    axs[2].axhline(1.0, color=DIM, lw=1.2)
+    for k, ax in enumerate(axs):
+        ax.set_xscale("log")
+        if k != 1:
+            ax.set_yscale("log")
+        ax.set_xlabel(xlabel)
+        ax.set_ylabel({0: "wall time [s]", 1: "ratio", 2: "speed-up"}[k])
+        _legend(ax, loc="best", fontsize=FONT_MIN["legend"] - 1)
+    _plain_log_ticks(axs[2])
+    time_marks(axs[0], "y")
+    _row_ticks(axs, pick[keys[0]], ticks)
+    add_panel_letters(list(axs))
     return fig, axs
 
 
@@ -911,7 +1089,9 @@ def plot_sweep_memory_stages(rows: list, *, figsize=None):
     return fig, axs
 
 
-def plot_sweep_memory_scaling(rows: list, *, xlabel: str, ram_GB: float = 125.0, vram_GB: float = 12.0, figsize=(22, 13)):
+def plot_sweep_memory_scaling(
+    rows: list, *, xlabel: str, ram_GB: float = 125.0, vram_GB: float = 12.0, ticks: bool = False, figsize=(22, 13)
+):
     """How the memory scales along a sweep (notebook 4): (a)-(c) one panel per setup, the peak anonymous memory in each
     stage of ``sweeps.MEMORY_STAGES``, the peak of the run (thick) and of its file-backed pages (dashed), log-log, with
     slopes; (d) the peak anonymous memory of the three setups, with the min-max over the runs along the axes, and this
@@ -1010,6 +1190,7 @@ def plot_sweep_memory_scaling(rows: list, *, xlabel: str, ram_GB: float = 125.0,
         ax.set_yscale("log")
         ax.set_xlabel(xlabel if k >= 3 else "")
         ax.set_ylabel("memory [GB]")
+    _row_ticks(panels, rows, ticks)
     add_panel_letters(panels)
     return fig, axs
 

@@ -1,33 +1,46 @@
 #!/usr/bin/env python
-"""Launch the scaling sweeps of notebooks 3 and 4 on this machine and store one record per run (``skewerjax_fs.sweeps``).
+"""The launcher of the scaling campaign of notebooks 3 and 4 (``skewerjax_fs.campaign``): it runs every run of the plan
+in a fresh process pinned to its CPUs, on a machine it has checked is quiet, watches the machine while the run goes on,
+and stores one record per run.
 
-    python scripts/run_scaling.py                      # both sweeps, every pending run
-    python scripts/run_scaling.py --sweep 1 --sides 2 4 --axes y --dry-run
+    python scripts/run_scaling.py plan                       # the runs, their status and a rough time
+    python scripts/run_scaling.py check                      # is the machine quiet now? its CPUs and the CPU sets
+    python scripts/run_scaling.py smoke                      # a 2-minute test of the whole chain (logs/smoke/, not the results)
+    python scripts/run_scaling.py run                        # every pending run, in order (resumable)
+    python scripts/run_scaling.py run --sweeps A --lines lya # a subset (filters: --sweeps --sims --sides --axes --lines --cpus --setups --ids)
+    python scripts/run_scaling.py status                     # from another terminal: what is running, its stage and progress, what failed and why
 
-Every configuration is run once along each axis of the box (``--axes``, default x, y, z: the skewers along that axis);
-the notebooks average the three runs.
+Run it in ``screen`` or ``tmux`` (or ``nohup ... &``) so that a closed terminal does not stop it.
 
-* **sweep 1**: TNG50-2, n = 2, 4, ..., 1024 skewers per side, the three setups (fake_spectra, SkewerJAX on the CPU and
-  on the GPU);
-* **sweep 2**: TNG50-4, TNG50-3 (and TNG50-2: sweep 1's runs) at each n of ``--sides2`` (default 512 and 1024) at which
-  sweep 1 ran every setup.
+**For every run** (``run``):
 
-The runs go by n ascending: sweep 1 at n along every axis, then sweep 2 at n if n is one of its sides; so the smaller
-configurations are complete before the larger ones start. Every run is a fresh process (``python -m
-skewerjax_fs.sweeps``); its output goes to ``<logs>/<id>.log`` and its record to ``<out>/<id>.json`` (written at the
-end, atomically). **Resumable**: a run whose record exists with status "ok", "out_of_memory" or "skipped" is not
-repeated; a failed one ("error", "timeout") is run again. A run that the memory guard stops is stored as
-"out_of_memory" with the stage and the memory at that moment, and the larger n of that setup in sweep 1 are stored as
-"skipped", with the reason. ``<logs>/status.md`` is rewritten after every run. Defaults: ``--out results/scaling``,
-``--logs logs/scaling``. Before it starts, it warns when the installed codes differ from those of the stored records
-(``skewerjax_fs.versions.compare``, as ``tests/check.py``).
+1. its record is looked up: a run whose record says "ok", "out_of_memory" or "skipped" is not repeated (``--redo-flagged``
+   repeats the "ok" runs the monitor flagged; "error", "timeout" and "interrupted" always run again);
+2. the dirty pages are flushed (``sync``) and the machine is checked until it is quiet (``monitor.wait_until_quiet``:
+   other processes' CPU, the available memory, the GPU, the data disk; ``--max-wait-h``, then the launcher stops);
+3. the worker (``python -m skewerjax_fs.sweeps``) starts pinned to the CPUs of its set (``taskset``), with as many
+   threads in every pool; ``monitor.InterferenceMonitor`` watches the machine meanwhile, and the worker's stage markers
+   and progress are followed (``status`` shows them);
+4. its record gets ``environment``: the check before the run, the monitor's summary (``flagged``, the reasons and the
+   culprits) and its timeline; a run that fails gets a record too, with its status and ``reason`` (``monitor.diagnose``:
+   the memory guard, the OOM killer, a timeout, an exception, the launcher being stopped, and what else used the
+   machine). A run the memory guard stops makes the larger n of its setup and line set in sweep A "skipped".
+
+**Files** (``--out``, ``--logs``): the records ``results/scaling_v2/<id>.json``; in ``logs/scaling_v2/`` (git-ignored)
+the log of every run ``<id>.log``, the launcher's ``runs.log``, ``status.md`` and ``status.json`` (rewritten after every
+run), ``current.json`` (the run in progress, its stage and progress) and ``launcher.lock`` (one launcher at a time).
+The spectra of the runs of ``campaign.SAVE_TAU`` go to ``--skewers-dir`` (default ``results/skewers/``).
+
+Before it starts it warns when the installed codes differ from those of ``skewerjax_fs/versions.py``.
 """
 
 from __future__ import annotations
 
 import argparse
+import fcntl
 import json
 import os
+import signal
 import subprocess
 import sys
 import threading
@@ -37,27 +50,31 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 
+from skewerjax_fs import campaign as C  # noqa: E402
+from skewerjax_fs import monitor as M  # noqa: E402
 from skewerjax_fs import sweeps as W  # noqa: E402
 from skewerjax_fs.measure import RECORD_PREFIX, worker_env  # noqa: E402
-from skewerjax_fs.versions import compare  # noqa: E402
 
 DONE = ("ok", "out_of_memory", "skipped")
+STOP = {"flag": False, "signal": None}
+CURRENT = {"proc": None}  # the worker in progress (the signal handler stops it)
 
 
+# --------------------------------------------------------------------------- small helpers
 def load(out: Path, rid: str):
     p = out / f"{rid}.json"
     if not p.exists():
         return None
-    with open(p) as f:
-        return json.load(f)
+    try:
+        return json.loads(p.read_text())
+    except (OSError, json.JSONDecodeError):
+        return None
 
 
-def save(out: Path, rec: dict):
-    p = out / f"{rec['id']}.json"
-    tmp = p.with_suffix(".json.tmp")
-    with open(tmp, "w") as f:
-        json.dump(rec, f, separators=(",", ":"))
-    os.replace(tmp, p)
+def save_json(path: Path, obj):
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_text(json.dumps(obj, separators=(",", ":"), default=str))
+    os.replace(tmp, path)
 
 
 def log_line(logs: Path, text: str):
@@ -67,181 +84,529 @@ def log_line(logs: Path, text: str):
         f.write(line + "\n")
 
 
-def run_one(c: dict, data: str, out: Path, logs: Path, timeout_s: float) -> dict:
-    """One run in a fresh process; its record (or a failure record) saved and returned."""
+def fmt_h(s) -> str:
+    if s is None:
+        return "?"
+    s = float(s)
+    return f"{s / 3600:.1f} h" if s >= 5400 else f"{s / 60:.0f} min" if s >= 90 else f"{s:.0f} s"
+
+
+def is_done(r, redo_flagged: bool) -> bool:
+    if r is None or r.get("status") not in DONE:
+        return False
+    return not (redo_flagged and r.get("status") == "ok" and W.interference(r)["flagged"])
+
+
+def limits_from(a) -> M.Limits:
+    return M.Limits(
+        others_cpu_cores=a.max_others_cores,
+        min_avail_GB=a.min_avail_gb,
+        gpu_util_pct=a.max_gpu_util,
+        disk_MBps=a.max_disk_mbps,
+        sustain_s=a.sustain_s,
+    )
+
+
+# --------------------------------------------------------------------------- one run
+def run_one(c: dict, a, out: Path, logs: Path, lim: M.Limits, device, preflight: dict) -> dict:
+    """One run in a fresh process pinned to its CPUs, watched by the monitor; its record (or a failure record), saved."""
+    cpus = c.get("cpu_list")
     platforms = "cuda,cpu" if c["setup"] == "skewerjax_gpu" else "cpu"
-    cmd = [sys.executable, "-u", "-m", "skewerjax_fs.sweeps", json.dumps(c), "--data", data]
-    t0 = time.time()
+    py = [sys.executable, "-u", "-m", "skewerjax_fs.sweeps", json.dumps(c), "--data", a.data]
+    cmd = (["taskset", "-c", ",".join(map(str, cpus))] + py) if cpus is not None else py
+    env = worker_env(platforms, threads=len(cpus) if cpus is not None else None)
     log_path = logs / f"{c['id']}.log"
-    status, guard, rec = "error", None, None
+    t0 = time.time()
+    status, guard, rec, stage, progress = "error", None, None, None, None
+    current = dict(
+        id=c["id"],
+        launcher_pid=os.getpid(),
+        started=time.strftime("%Y-%m-%d %H:%M:%S"),
+        t0=t0,
+        estimate_s=C.estimate_s(c),
+        stage=None,
+        progress=None,
+    )
+    save_json(logs / "current.json", current)
     with open(log_path, "w") as lf:
-        lf.write(f"# {' '.join(cmd)}\n# started {time.strftime('%Y-%m-%d %H:%M:%S')}\n")
+        lf.write(
+            f"# {' '.join(cmd[:-3])} <config> --data {a.data}\n# config {json.dumps(c)}\n# started {time.strftime('%Y-%m-%d %H:%M:%S')}\n"
+        )
         lf.flush()
         p = subprocess.Popen(
-            cmd, env=worker_env(platforms), cwd=str(REPO), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True
+            cmd, env=env, cwd=str(REPO), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, start_new_session=True
         )
-        timer = threading.Timer(timeout_s, p.kill)  # a run longer than the timeout is killed, even when it prints nothing
+        CURRENT["proc"] = p
+        current["pid"] = p.pid
+        mon = M.InterferenceMonitor(
+            p.pid, lim, device=device, cpus=cpus, uses_gpu=c["setup"] == "skewerjax_gpu", exclude={os.getpid()}
+        )
+        mon.start()
+        timed_out = threading.Event()
+
+        def kill():
+            timed_out.set()
+            with _quiet():
+                os.killpg(p.pid, signal.SIGKILL)
+
+        timer = threading.Timer(a.timeout_h * 3600, kill)
         timer.start()
+        last_write = 0.0
         try:
             for line in p.stdout:
+                if STOP["flag"]:
+                    break
                 if line.startswith(RECORD_PREFIX):
                     rec = json.loads(line[len(RECORD_PREFIX) :])
                     lf.write(f"# record received ({len(line) / 1e6:.1f} MB)\n")
                     continue
                 if line.startswith(W.GUARD_PREFIX):
                     guard = json.loads(line[len(W.GUARD_PREFIX) :])
+                if line.startswith(W.MARK_PREFIX):
+                    stage = line[len(W.MARK_PREFIX) :].split(maxsplit=1)[-1].strip()
+                    mon.stage = stage
+                elif line.startswith(W.PROGRESS_PREFIX):
+                    progress = line[len(W.PROGRESS_PREFIX) :].strip()
                 lf.write(line)
-                lf.flush()
+                now = time.time()
+                if now - last_write > 2.0:  # current.json, at most every 2 s
+                    current.update(stage=stage, progress=progress, elapsed_s=round(now - t0, 1))
+                    save_json(logs / "current.json", current)
+                    lf.flush()
+                    last_write = now
+            if STOP["flag"]:
+                with _quiet():
+                    os.killpg(p.pid, signal.SIGTERM)
+                try:
+                    p.wait(timeout=30)
+                except subprocess.TimeoutExpired:
+                    with _quiet():
+                        os.killpg(p.pid, signal.SIGKILL)
             p.wait()
         finally:
             timer.cancel()
             if p.poll() is None:
-                p.kill()
-        if time.time() - t0 >= timeout_s and rec is None:
-            status = "timeout"
+                with _quiet():
+                    os.killpg(p.pid, signal.SIGKILL)
+                p.wait()
+            CURRENT["proc"] = None
+            mon.stop()
         lf.write(f"# exit {p.returncode} after {time.time() - t0:.0f} s\n")
-    if rec is not None and p.returncode == 0:
-        rec["launcher"] = dict(
-            seconds=time.time() - t0, log=str(log_path.relative_to(REPO)) if log_path.is_relative_to(REPO) else str(log_path)
-        )
-        save(out, rec)
+    summary = mon.summary()
+    environment = dict(
+        preflight=preflight,
+        monitor=summary,
+        monitor_timeline=mon.timeline(),
+        cpu_set=dict(name=c["cpus"], cpus=cpus, threads=len(cpus) if cpus is not None else None),
+        launcher=dict(
+            seconds=round(time.time() - t0, 1),
+            log=str(log_path.relative_to(REPO)) if log_path.is_relative_to(REPO) else str(log_path),
+            host=os.uname().nodename,
+        ),
+    )
+    if rec is not None and p.returncode == 0 and not STOP["flag"]:
+        rec["environment"] = environment
+        save_json(out / f"{c['id']}.json", rec)
         return rec
-    if p.returncode == W.GUARD_EXIT or guard is not None:
+    if STOP["flag"]:
+        status = "interrupted"
+    elif timed_out.is_set():
+        status = "timeout"
+    elif p.returncode == W.GUARD_EXIT or guard is not None:
         status = "out_of_memory"
+    tail = ""
+    try:
+        tail = "".join(log_path.read_text(errors="replace").splitlines(keepends=True)[-60:])
+    except OSError:
+        pass
+    reason = M.diagnose(status, p.returncode, guard=guard, monitor=summary, log_tail=tail, timeout_h=a.timeout_h, stage=stage)
     rec = dict(
         id=c["id"],
         config=c,
         status=status,
         date=time.strftime("%Y-%m-%d %H:%M"),
         exit_code=p.returncode,
-        seconds=time.time() - t0,
+        seconds=round(time.time() - t0, 1),
+        stage=stage,
+        progress=progress,
         guard=guard,
-        reason=(
-            f"the memory guard stopped it in stage {guard['stage']!r}: available memory {guard['avail_GB']:.1f} GB "
-            f"< {guard['guard_GB']} GB, the process at {guard['anon_GB']:.1f} GB anonymous"
-        )
-        if guard
-        else f"exit {p.returncode}; see {log_path.name}",
-        log=str(log_path),
+        reason=reason,
+        environment=environment,
     )
-    save(out, rec)
+    save_json(out / f"{c['id']}.json", rec)
     return rec
 
 
-def write_status(out: Path, logs: Path, plan: list):
-    rows = ["| run | status | wall [s] | peak anon [GB] | peak GPU [GB] | note |", "|---|---|---:|---:|---:|---|"]
-    for c in plan:
-        r = load(out, c["id"])
-        if r is None:
-            rows.append(f"| {c['id']} | pending | | | | |")
-            continue
-        pk = r.get("peak") or {}
-        f = lambda x: "" if x is None else f"{x:.2f}"  # noqa: E731
+class _quiet:
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return exc[0] is not None and issubclass(exc[0], (ProcessLookupError, PermissionError, OSError))
+
+
+# --------------------------------------------------------------------------- the status files
+def write_status(out: Path, logs: Path, planned: list):
+    recs = {c["id"]: load(out, c["id"]) for c in planned}
+    rows = ["| run | sweeps | status | wall | flagged | note |", "|---|---|---|---:|---|---|"]
+    js = []
+    for c in planned:
+        r = recs[c["id"]]
+        st = "pending" if r is None else r["status"]
+        fl = bool(r and r.get("status") == "ok" and W.interference(r)["flagged"])
+        note = "" if r is None else (r.get("reason") or "; ".join(W.interference(r)["reasons"]) or "")
+        wall = None if r is None else r.get("wall_s") or r.get("seconds")
         rows.append(
-            f"| {c['id']} | {r['status']} | {f(r.get('wall_s'))} | {f(pk.get('anon_GB'))} | {f(pk.get('gpu_GB'))} | {r.get('reason', '')} |"
+            f"| {c['id']} | {','.join(c['sweeps'])} | {st} | {fmt_h(wall) if wall else ''} | {'yes' if fl else ''} | {note} |"
         )
-    (logs / "status.md").write_text(f"# Scaling runs, {time.strftime('%Y-%m-%d %H:%M')}\n\n" + "\n".join(rows) + "\n")
+        js.append(dict(id=c["id"], sweeps=c["sweeps"], status=st, flagged=fl, wall_s=wall, note=note, estimate_s=C.estimate_s(c)))
+    (logs / "status.md").write_text(f"# Scaling campaign, {time.strftime('%Y-%m-%d %H:%M')}\n\n" + "\n".join(rows) + "\n")
+    save_json(logs / "status.json", dict(time=time.strftime("%Y-%m-%d %H:%M:%S"), runs=js))
 
 
-def run_plan(plan: list, out: Path, logs: Path, data: str, timeout_s: float, everything: list, failed: set | None = None):
-    """Run the configurations of ``plan`` in order (the finished ones kept); ``failed``: the setups of sweep 1 that ran out
-    of memory, whose larger n are stored as skipped (updated)."""
-    for c in plan:
-        write_status(out, logs, everything)
+# --------------------------------------------------------------------------- the commands
+def selected(a, topo=None) -> list:
+    return C.plan(
+        a.sweeps,
+        sims=a.sims,
+        sides=a.sides,
+        axes=a.axes,
+        lines=a.lines,
+        cpus=a.cpus,
+        setups=a.setups,
+        ids=a.ids,
+        save_dir=a.skewers_dir,
+        topo=topo,
+    )
+
+
+def cmd_plan(a) -> int:
+    out = Path(a.out)
+    planned = selected(a)
+    tot = rem = 0.0
+    unknown = 0
+    by = {}
+    for c in planned:
         r = load(out, c["id"])
-        if r is not None and r["status"] in DONE:
-            if failed is not None and r["status"] == "out_of_memory":
-                failed.add(c["setup"])
-            if r["status"] == "ok" and not set(c["sweeps"]) <= set(r["config"].get("sweeps", [])):  # a run shared by both sweeps
-                r["config"]["sweeps"] = sorted(set(r["config"].get("sweeps", [])) | set(c["sweeps"]))
-                save(out, r)
+        st = "pending" if r is None else r["status"]
+        if st == "ok" and W.interference(r)["flagged"]:
+            st = "ok (flagged)"
+        e = C.estimate_s(c)
+        if e is None:
+            unknown += 1
+        else:
+            tot += e
+            if not is_done(r, a.redo_flagged):
+                rem += e
+        by.setdefault(("+".join(c["sweeps"])), {}).setdefault(st, 0)
+        by["+".join(c["sweeps"])][st] += 1
+        if a.list:
+            print(
+                f"{c['id']:<52} {'+'.join(c['sweeps']):<6} {st:<14} ~{fmt_h(e):>7}" + ("  [saves tau]" if c["save_tau"] else "")
+            )
+    print(f"\n{len(planned)} runs (records in {out}):")
+    for k, v in by.items():
+        print(f"  sweep {k:<6} " + ", ".join(f"{s} {n}" for s, n in sorted(v.items())))
+    print(
+        f"rough machine time: {fmt_h(tot)} in all, {fmt_h(rem)} still to run"
+        + (f" ({unknown} runs without an estimate)" if unknown else "")
+    )
+    print("(estimates from the first campaign's records, campaign.estimate_s: a guide, not a prediction)")
+    return 0
+
+
+def cmd_check(a) -> int:
+    topo = C.cpu_topology()
+    print(
+        f"CPUs: {len(topo['online'])} logical, {len(topo['cores'])} physical cores; hybrid: {topo['hybrid']} "
+        f"({len(topo['p_cores'])} performance cores x {len(topo['p_cores'][0]) if topo['p_cores'] else '?'} threads, {len(topo['e_cores'])} efficiency cores)"
+    )
+    print(C.cpu_sets_table(topo))
+    dev = M.data_device(a.data)
+    st = M.machine_state(limits_from(a), device=dev)
+    print(f"\nthe machine now ({st['time']}): {'QUIET' if st['quiet'] else 'NOT QUIET'}")
+    for b in st["blockers"]:
+        print(f"  - {b}")
+    print(
+        f"  other processes: {st['others_cpu_cores']:.2f} cores; busiest: "
+        + ", ".join(f"{t['name']} ({t['user']}) {t['cores']:.2f}" for t in st["top"][:3])
+    )
+    print(
+        f"  memory: {st['avail_GB']:.0f} of {st['total_GB']:.0f} GB available, swap {st['swap_used_GB']:.1f} GB; load {st['load_avg']}"
+    )
+    g = st["gpu"]
+    print(
+        "  GPU: "
+        + (
+            f"{g['util_pct']:.0f} % busy, {g['used_MB']:.0f} MB used, other compute processes {g['foreign_MB'] or 'none'}"
+            if g["available"]
+            else "not watched (no NVML)"
+        )
+    )
+    print(f"  data disk {dev}: {st['disk']['MBps']:.1f} MB/s; users logged in: {', '.join(st['users'])}")
+    return 0 if st["quiet"] else 1
+
+
+def cmd_status(a) -> int:
+    out, logs = Path(a.out), Path(a.logs)
+    planned = selected(a)
+    recs = {c["id"]: load(out, c["id"]) for c in planned}
+    print(C.status_table({k: v for k, v in recs.items() if v is not None}, planned).replace("\n\n(", "\n("))
+    cur = None
+    try:
+        cur = json.loads((logs / "current.json").read_text())
+    except (OSError, json.JSONDecodeError):
+        pass
+    alive = False
+    if cur:
+        try:
+            os.kill(int(cur.get("launcher_pid", -1)), 0)
+            alive = True
+        except (OSError, ValueError):
+            pass
+    print()
+    if cur and alive and cur.get("pid"):
+        el = time.time() - float(cur.get("t0", time.time()))
+        print(
+            f"running: {cur['id']} (pid {cur.get('pid')}), for {fmt_h(el)} of ~{fmt_h(cur.get('estimate_s'))}; stage {cur.get('stage')!r}, progress {cur.get('progress') or '-'}"
+        )
+    elif cur and alive and cur.get("next"):
+        print(
+            f"launcher alive (pid {cur['launcher_pid']}): checking the machine before {cur['next']} (since {cur.get('waiting_since')}; runs.log says why it waits)"
+        )
+    elif cur and alive:
+        print(f"launcher alive (pid {cur['launcher_pid']}), between runs (last: {cur.get('last')}, {cur.get('last_status')})")
+    else:
+        print("no launcher running")
+    rem = sum(C.estimate_s(c) or 0 for c in planned if not is_done(recs[c["id"]], False))
+    print(f"still to run: {sum(not is_done(recs[c['id']], False) for c in planned)} runs, ~{fmt_h(rem)} (rough)")
+    bad = C.problems_table({k: v for k, v in recs.items() if v is not None})
+    if bad:
+        print("\nruns that failed or were flagged:\n" + bad)
+    try:
+        tail = (logs / "runs.log").read_text().splitlines()[-a.tail :]
+        print("\nlast lines of runs.log:\n" + "\n".join(tail))
+    except OSError:
+        pass
+    return 0
+
+
+def _handle(sig, _frame):
+    """Ctrl-C, SIGTERM, SIGHUP: stop the worker in progress (its process group) and the launcher after it; the run is
+    stored as 'interrupted'."""
+    STOP["flag"], STOP["signal"] = True, sig
+    p = CURRENT["proc"]
+    if p is not None and p.poll() is None:
+        with _quiet():
+            os.killpg(p.pid, signal.SIGTERM)
+
+
+def cmd_run(a, planned=None) -> int:
+    out, logs = Path(a.out), Path(a.logs)
+    out.mkdir(parents=True, exist_ok=True)
+    logs.mkdir(parents=True, exist_ok=True)
+    lock = open(logs / "launcher.lock", "a+")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        lock.seek(0)
+        print(f"another launcher holds {logs / 'launcher.lock'} ({lock.read().strip()}): one at a time.", file=sys.stderr)
+        return 2
+    lock.seek(0)
+    lock.truncate()
+    lock.write(f"pid {os.getpid()} since {time.strftime('%Y-%m-%d %H:%M:%S')}\n")
+    lock.flush()
+    for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        signal.signal(s, _handle)
+    from skewerjax_fs.versions import compare
+
+    for level, text in compare():
+        if level != "ok":
+            log_line(logs, f"WARNING (versions): {text}")
+    topo = C.cpu_topology()
+    planned = selected(a, topo) if planned is None else planned
+    missing = [c["id"] for c in planned if c["cpus"] != "all" and c.get("cpu_list") is None]
+    if missing:
+        log_line(logs, f"{len(missing)} runs need CPU sets this machine has not (e.g. {missing[0]}): they are left out")
+        planned = [c for c in planned if c["id"] not in set(missing)]
+    lim, dev = limits_from(a), M.data_device(a.data)
+    log_line(logs, f"launcher pid {os.getpid()}: {len(planned)} runs selected, records in {out}, data disk {dev}")
+    failed = set()  # (setup, lines) that ran out of memory in sweep A: its larger n are skipped
+    code = 0
+    for c in planned:
+        if STOP["flag"]:
+            break
+        write_status(out, logs, planned)
+        r = load(out, c["id"])
+        if r is not None and r.get("status") == "out_of_memory" and "A" in c["sweeps"]:
+            failed.add((c["setup"], c["lines"]))
+        if is_done(r, a.redo_flagged):
             continue
-        if failed is not None and c["setup"] in failed:
-            save(
-                out,
+        if "A" in c["sweeps"] and (c["setup"], c["lines"]) in failed and c["n"] > 0:
+            save_json(
+                out / f"{c['id']}.json",
                 dict(
                     id=c["id"],
                     config=c,
                     status="skipped",
                     date=time.strftime("%Y-%m-%d %H:%M"),
-                    reason=f"{c['setup']} ran out of memory at a smaller n of sweep 1",
+                    reason=f"{c['setup']} ran out of memory at a smaller n of sweep A ({c['lines']})",
                 ),
             )
             log_line(logs, f"{c['id']}: skipped (a smaller n ran out of memory)")
             continue
-        log_line(logs, f"{c['id']}: running")
-        r = run_one(c, data, out, logs, timeout_s)
+        if a.dry_run:
+            print(f"would run {c['id']}")
+            continue
+        save_json(
+            logs / "current.json", dict(launcher_pid=os.getpid(), next=c["id"], waiting_since=time.strftime("%Y-%m-%d %H:%M:%S"))
+        )
+        os.sync()
+        time.sleep(a.settle_s)
+        pre = M.wait_until_quiet(
+            lim,
+            max_wait_s=a.max_wait_h * 3600,
+            poll_s=a.poll_s,
+            exclude={os.getpid()},
+            device=dev,
+            log=lambda t: log_line(logs, t),
+        )
+        if STOP["flag"]:
+            break
+        if not pre["quiet"]:
+            log_line(
+                logs,
+                f"STOPPED: the machine was not quiet for {a.max_wait_h} h before {c['id']}: {'; '.join(pre['state']['blockers'])}",
+            )
+            code = 3
+            break
+        pre_small = dict(
+            waited_s=pre["waited_s"],
+            checks=pre["checks"],
+            blockers_seen=pre["blockers_seen"],
+            state={k: v for k, v in pre["state"].items() if k != "users"},
+        )
         log_line(
             logs,
-            f"{c['id']}: {r['status']}"
-            + (
-                f" in {r.get('wall_s', 0):.0f} s, peak anon {r['peak']['anon_GB']:.1f} GB"
-                if r["status"] == "ok"
-                else f" ({r.get('reason')})"
-            ),
+            f"{c['id']}: running (~{fmt_h(C.estimate_s(c))}"
+            + (f", after waiting {fmt_h(pre['waited_s'])}" if pre["waited_s"] > 60 else "")
+            + ")",
         )
-    write_status(out, logs, everything)
+        r = run_one(c, a, out, logs, lim, dev, pre_small)
+        save_json(logs / "current.json", dict(launcher_pid=os.getpid(), last=c["id"], last_status=r["status"]))
+        if r["status"] == "ok":
+            fl = W.interference(r)
+            log_line(
+                logs,
+                f"{c['id']}: ok in {fmt_h(r.get('wall_s'))}, peak {r['peak']['anon_GB']:.1f} GB"
+                + (f" -- FLAGGED: {'; '.join(fl['reasons'])}" if fl["flagged"] else "")
+                + (
+                    f"; tau saved to {r['saved'].get('path')}"
+                    if r.get("saved", {}).get("path")
+                    else (f"; saving failed: {r['saved'].get('error')}" if r.get("saved") else "")
+                ),
+            )
+        else:
+            log_line(logs, f"{c['id']}: {r['status'].upper()} -- {r.get('reason')}")
+            if r["status"] == "out_of_memory" and "A" in c["sweeps"]:
+                failed.add((c["setup"], c["lines"]))
+    write_status(out, logs, planned)
+    with _quiet():
+        (logs / "current.json").unlink()
+    if STOP["flag"]:
+        log_line(
+            logs, f"stopped by signal {STOP['signal']}: the run in progress is stored as 'interrupted' and runs again next time"
+        )
+        code = 130
+    else:
+        log_line(logs, "done" if code == 0 else "stopped")
+    fcntl.flock(lock, fcntl.LOCK_UN)
+    return code
 
 
-def main(argv=None):
+def cmd_smoke(a) -> int:
+    """A quick test of the whole chain on TNG50-4 (8 x 8 skewers along y, both line sets, every setup, every CPU and
+    P4, one saving): the worker, the pinning, the monitor, the records, the status files. Into ``logs/smoke/``."""
+    topo = C.cpu_topology()
+    base = Path(a.logs).parent / "smoke"
+    a.out, a.logs = str(base / "results"), str(base / "logs")
+    a.skewers_dir = str(base / "skewers")
+    planned = []
+    for cp in ("all", "P4"):
+        try:
+            cl = C.cpu_set(cp, topo)
+        except ValueError:
+            continue
+        for ln in C.LINE_SETS:
+            for setup in W.SETUPS:
+                planned.append(
+                    W.run_config(
+                        "TNG50-4",
+                        8,
+                        setup,
+                        "y",
+                        lines=ln,
+                        cpus=cp,
+                        cpu_list=cl,
+                        order=C.FS_ORDER,
+                        save_tau=(setup == "skewerjax_gpu" and ln == "lya_si3" and cp == "all"),
+                        save_dir=a.skewers_dir,
+                        sweeps=["smoke"],
+                    )
+                )
+    a.timeout_h = min(a.timeout_h, 0.5)
+    print(f"smoke test: {len(planned)} runs into {base}")
+    return cmd_run(a, planned)
+
+
+def main(argv=None) -> int:
     from skewerjax.utils.paths import DATA_DIR
 
-    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("--sweep", choices=("1", "2", "all"), default="all")
-    ap.add_argument("--sides", type=int, nargs="+", default=list(W.SIDES), help="sweep 1's n")
-    ap.add_argument("--sides2", type=int, nargs="+", default=list(W.SIDES2), help="sweep 2's n (where sweep 1 ran every setup)")
-    ap.add_argument("--axes", nargs="+", default=["y", "x", "z"], choices=list(W.AXES))
-    ap.add_argument("--setups", nargs="+", default=list(W.SETUPS), choices=W.SETUPS)
-    ap.add_argument(
-        "--sims",
-        nargs="+",
-        default=[s for s in W.SIMULATIONS if s != W.SWEEP1_SIM],
-        help="sweep 2's simulations besides sweep 1's",
+    ap = argparse.ArgumentParser(
+        description=__doc__.split("\n\n")[0],
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=__doc__.split("\n\n", 1)[1],
     )
-    ap.add_argument("--out", default=str(REPO / "results" / "scaling"))
-    ap.add_argument("--logs", default=str(REPO / "logs" / "scaling"), help="runs.log, status.md and one log per run")
-    ap.add_argument("--data", default=str(DATA_DIR))
-    ap.add_argument("--timeout-h", type=float, default=8.0)
-    ap.add_argument("--dry-run", action="store_true")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument("--out", default=str(C.RESULTS), help="the records (default results/scaling_v2)")
+    common.add_argument("--logs", default=str(C.LOGS), help="the logs and status files (default logs/scaling_v2)")
+    common.add_argument("--data", default=str(DATA_DIR), help="the simulations ($SKEWERJAX_DATA)")
+    common.add_argument("--skewers-dir", default=str(C.SKEWERS), help="where the runs of campaign.SAVE_TAU keep their spectra")
+    common.add_argument("--sweeps", nargs="+", default=list(C.SWEEP_ORDER), choices=C.SWEEP_ORDER)
+    common.add_argument("--sims", nargs="+")
+    common.add_argument("--sides", nargs="+", type=int)
+    common.add_argument("--axes", nargs="+", choices=list(W.AXES))
+    common.add_argument("--lines", nargs="+", choices=list(W.LINE_SETS))
+    common.add_argument("--cpus", nargs="+", choices=list(C.CPU_SETS))
+    common.add_argument("--setups", nargs="+", choices=W.SETUPS)
+    common.add_argument("--ids", nargs="+", help="shell patterns of run ids, e.g. 'TNG50-2_n0512_*_gpu'")
+    common.add_argument("--redo-flagged", action="store_true", help="run again the 'ok' runs the monitor flagged")
+    lim = argparse.ArgumentParser(add_help=False)
+    d = M.Limits()
+    lim.add_argument("--max-others-cores", type=float, default=d.others_cpu_cores, help="other processes' CPU, cores")
+    lim.add_argument("--min-avail-gb", type=float, default=d.min_avail_GB, help="available memory before a run")
+    lim.add_argument(
+        "--max-gpu-util", type=float, default=d.gpu_util_pct, help="GPU utilisation before a run (and during a CPU run), %%"
+    )
+    lim.add_argument("--max-disk-mbps", type=float, default=d.disk_MBps, help="others' traffic on the data disk, MB/s")
+    lim.add_argument("--sustain-s", type=float, default=d.sustain_s, help="seconds over a limit that make an interference")
+    runp = argparse.ArgumentParser(add_help=False)
+    runp.add_argument("--timeout-h", type=float, default=12.0, help="a run longer than this is killed")
+    runp.add_argument("--max-wait-h", type=float, default=6.0, help="how long to wait for a quiet machine before stopping")
+    runp.add_argument("--poll-s", type=float, default=60.0, help="how often to check while waiting")
+    runp.add_argument("--settle-s", type=float, default=5.0, help="seconds between runs, after sync")
+    runp.add_argument("--dry-run", action="store_true", help="say what would run, run nothing")
+    p = sub.add_parser("plan", parents=[common], help="the runs, their status, a rough time")
+    p.add_argument("--list", action="store_true", help="one line per run")
+    sub.add_parser("check", parents=[common, lim], help="is the machine quiet now? the CPU sets")
+    sub.add_parser("run", parents=[common, lim, runp], help="run every pending run of the selection")
+    p = sub.add_parser("status", parents=[common], help="the campaign's progress, the run in progress, failures")
+    p.add_argument("--tail", type=int, default=8, help="lines of runs.log to show")
+    sub.add_parser("smoke", parents=[common, lim, runp], help="a quick test of the whole chain (logs/smoke/)")
     a = ap.parse_args(argv)
-    out, logs = Path(a.out), Path(a.logs)
-    out.mkdir(parents=True, exist_ok=True)
-    logs.mkdir(parents=True, exist_ok=True)
-    setups = [s for s in ("skewerjax_cpu", "skewerjax_gpu", "fake_spectra") if s in a.setups]
-    do1, do2 = a.sweep in ("1", "all"), a.sweep in ("2", "all")
-    sides = sorted(set(a.sides if do1 else []) | set(a.sides2 if do2 else []))
-
-    def plan1(n):
-        return [W.run_config(W.SWEEP1_SIM, n, s, ax, sweeps=[1]) for ax in a.axes for s in setups] if do1 and n in a.sides else []
-
-    def plan2(n):
-        if not (do2 and n in a.sides2):
-            return []
-        return [W.run_config(sim, n, s, ax, sweeps=[2]) for sim in a.sims for ax in a.axes for s in setups] + [
-            W.run_config(W.SWEEP1_SIM, n, s, ax, sweeps=[2]) for ax in a.axes for s in setups
-        ]
-
-    everything = list({c["id"]: c for n in sides for c in plan1(n) + plan2(n)}.values())  # sweep 2's TNG50-2 runs are sweep 1's
-    if a.dry_run:
-        for c in everything:
-            r = load(out, c["id"])
-            print(c["id"], "->", r["status"] if r else "pending")
-        return
-    log_line(logs, f"plan: n = {sides}, axes {a.axes}, {len(everything)} runs")
-    for level, text in compare():  # the installed codes against those of the stored records (tests/check.py)
-        if level != "ok":
-            log_line(logs, f"WARNING: {text}: the new runs need not be comparable with the stored records")
-    failed = set()
-    for n in sides:
-        run_plan(plan1(n), out, logs, a.data, a.timeout_h * 3600, everything, failed)
-        if plan2(n):
-            if n not in W.sweep1_sides_ok(W.load_records(out)):
-                log_line(logs, f"sweep 2 at n = {n}: not run, sweep 1 did not run every setup at this n")
-                continue
-            log_line(logs, f"sweep 2 at n = {n}")
-            run_plan(plan2(n), out, logs, a.data, a.timeout_h * 3600, everything)
-    log_line(logs, "all done")
+    return dict(plan=cmd_plan, check=cmd_check, run=cmd_run, status=cmd_status, smoke=cmd_smoke)[a.cmd](a)
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

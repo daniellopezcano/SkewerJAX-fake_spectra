@@ -22,8 +22,9 @@ classifiers = [
   "Operating System :: POSIX :: Linux",
 ]
 # skewerjax: SkewerJAX-core (pip install -e ../SkewerJAX-core); fake_spectra: the git submodule external/fake_spectra
-# (README; not from PyPI); nvidia-ml-py: the GPU memory of a run (NVML). The validated versions: environment.yml, skewerjax_fs/versions.py.
-dependencies = ["skewerjax>=0.1.0", "nvidia-ml-py>=13.615"]
+# (README; not from PyPI); nvidia-ml-py: the GPU memory of a run (NVML); psutil: the launcher's watch over the machine
+# (skewerjax_fs.monitor). The validated versions: environment.yml, skewerjax_fs/versions.py.
+dependencies = ["skewerjax>=0.1.0", "nvidia-ml-py>=13.615", "psutil>=7.0"]
 
 [project.optional-dependencies]
 notebooks = ["jupyter>=1.1.1", "ipykernel>=7.2.0", "nbformat>=5.10.4", "nbconvert>=7.17.1"]

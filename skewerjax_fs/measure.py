@@ -11,8 +11,9 @@ the memory sampler, the description of the machine, and the record on the worker
   for a GPU run, the process's device memory from NVML (``nvidia-ml-py``: the CUDA context included). ``mark(name)``
   records a stage marker (and JAX's ``memory_stats()`` of the GPU); ``stage_peaks`` gives the peaks between markers.
 * **The worker's environment and record** (``worker_env``, ``machine_metadata``, ``emit_record``): every run is a fresh
-  process with 32 OpenMP threads for fake_spectra and the GPU without preallocation; it prints its record as JSON on its
-  last line, after ``RECORD_PREFIX``.
+  process with as many OpenMP, numba and BLAS threads as the CPUs of its set (32 for "all"), the GPU without
+  preallocation and no persistent compilation cache; it prints its record as JSON on its last line, after
+  ``RECORD_PREFIX``.
 """
 
 from __future__ import annotations
@@ -266,19 +267,26 @@ def stage_peaks(timeline: dict, markers: list) -> dict:
 # --------------------------------------------------------------------------- the worker process and its record
 
 
-def worker_env(platforms: str = "cuda,cpu") -> dict:
-    """The environment of a worker: 32 OpenMP threads for fake_spectra (every logical CPU), JAX on ``platforms`` (the
-    GPU next to the CPU, or the CPU only) without preallocating the GPU, and the CUDA libraries of the pip wheels on the
-    library path."""
+def worker_env(platforms: str = "cuda,cpu", threads: int | None = None) -> dict:
+    """The environment of a worker: ``threads`` threads (default every logical CPU) for fake_spectra's OpenMP, numba's
+    parallel loops and BLAS, as many as the CPUs the launcher pins the worker to; JAX on ``platforms`` (the GPU next to
+    the CPU, or the CPU only) without preallocating the GPU; the CUDA libraries of the pip wheels on the library path.
+    (XLA's own CPU threads follow the process's CPU affinity; SkewerJAX's pass gets ``threads`` from
+    ``configure_parallel``, ``sweeps.main``.)"""
     import site
 
+    n = str(int(threads) if threads else os.cpu_count())
     env = dict(
         os.environ,
-        OMP_NUM_THREADS=str(os.cpu_count()),
+        OMP_NUM_THREADS=n,
+        NUMBA_NUM_THREADS=n,
+        OPENBLAS_NUM_THREADS=n,
+        MKL_NUM_THREADS=n,
         XLA_PYTHON_CLIENT_PREALLOCATE="false",
         JAX_PLATFORMS=platforms,
         PYTHONDONTWRITEBYTECODE="1",
     )
+    env.pop("JAX_COMPILATION_CACHE_DIR", None)  # no persistent compilation cache: every run compiles, as a first call does
     env.pop("XLA_FLAGS", None)
     libs = sorted(str(p) for s in site.getsitepackages() for p in Path(s).glob("nvidia/*/lib"))
     env["LD_LIBRARY_PATH"] = ":".join(libs + [env.get("LD_LIBRARY_PATH", "")])
@@ -313,6 +321,7 @@ def machine_metadata() -> dict:
         pass
     env = (
         "OMP_NUM_THREADS",
+        "NUMBA_NUM_THREADS",
         "OPENBLAS_NUM_THREADS",
         "MKL_NUM_THREADS",
         "XLA_FLAGS",

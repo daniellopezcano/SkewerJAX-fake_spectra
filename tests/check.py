@@ -11,7 +11,9 @@
 3. **TNG**: 4 x 4 skewers along y through TNG50-4 snapshot 25, Lya and Si III 1206 on 3 km/s pixels, by fake_spectra and
    by SkewerJAX's stream route: the matched mode (every option at fake_spectra's value) agrees with fake_spectra (rms
    dF < 1e-6 for each line), and the default mode gives a finite tau with 0.3 < <F_Lya> < 0.99. Skipped (not failed)
-   without the snapshot in ``$SKEWERJAX_DATA`` or without fake_spectra.
+   without the snapshot in ``$SKEWERJAX_DATA`` or without fake_spectra;
+4. **the sightlines' order**: fake_spectra on 8 x 8 TNG50-4 skewers in the lattice's order and shuffled (the order of
+   the scaling runs, ``sweeps.shuffle_order``) gives the same tau, bit for bit, skewer by skewer, for both lines.
 
     python tests/check.py
     python tests/check.py --strict      # version differences fail too
@@ -31,13 +33,15 @@ MODULES = (
     "skewerjax.simulations.stream",
     "skewerjax_fs",
     "skewerjax_fs.sweeps",
+    "skewerjax_fs.campaign",
+    "skewerjax_fs.monitor",
     "skewerjax_fs.measure",
     "skewerjax_fs.versions",
     "skewerjax_fs.pixels",
     "skewerjax_fs.switches",
     "skewerjax_fs.plotting",
 )
-SIMULATIONS = ("TNG50-4", "TNG50-3", "TNG50-2")  # the scaling runs' (skewerjax_fs.sweeps.SIMULATIONS)
+SIMULATIONS = ("TNG50-4", "TNG50-3", "TNG50-2", "TNG100-3", "TNG300-3")  # the scaling campaign's (skewerjax_fs.campaign.SWEEPS)
 TAG = {"ok": "[OK]  ", "warn": "[WARN]", "missing": "[FAIL]", "fail": "[FAIL]", "skip": "[skip]", "info": "[info]"}
 
 
@@ -77,6 +81,28 @@ def report_machine() -> None:
         say("ok", "fincore (util-linux): each record stores how much of the snapshot was in the page cache")
     else:
         say("warn", "no fincore: the records' cache_fraction is NaN (the eviction itself still runs)")
+    if shutil.which("taskset"):
+        say("ok", "taskset (util-linux): the launcher pins every run to the CPUs of its set")
+    else:
+        say("warn", "no taskset: the launcher cannot pin the runs to their CPU sets (only 'all' would be meaningful)")
+    try:
+        import psutil  # noqa: F401
+
+        say("ok", "psutil: the launcher watches the machine around every run (skewerjax_fs.monitor)")
+    except ImportError:
+        say("fail", "psutil missing: the launcher's monitor needs it (pip install psutil)")
+    from skewerjax_fs.campaign import cpu_topology
+
+    topo = cpu_topology()
+    say(
+        "ok" if topo["hybrid"] else "info",
+        f"CPUs: {len(topo['online'])} logical on {len(topo['cores'])} cores"
+        + (
+            f" ({len(topo['p_cores'])} performance with 2 threads, {len(topo['e_cores'])} efficiency): every CPU set of sweep D"
+            if topo["hybrid"]
+            else ": not hybrid, only the CPU set 'all' of sweep D"
+        ),
+    )
     from skewerjax_fs.measure import worker_env
 
     probe = "import jax; print(sum(d.platform == 'gpu' for d in jax.devices()))"
@@ -104,9 +130,13 @@ def check_versions(strict: bool) -> bool:
     rows = V.compare()
     for level, text in rows:
         say(level, text)
-    for (fs, sj, dirty), k in sorted(V.recorded_versions().items(), key=lambda x: -x[1]):
-        note = f" with uncommitted changes (= {V.VALIDATED['skewerjax']['commit'][:7]}, versions.py)" if dirty else ""
-        say("info", f"results/scaling: {k} runs measured with fake_spectra {str(fs)[:7]} and SkewerJAX-core {str(sj)[:7]}{note}")
+    for folder in ("scaling_v2",):
+        for (fs, sj, dirty), k in sorted(V.recorded_versions(V.REPO / "results" / folder).items(), key=lambda x: -x[1]):
+            note = " with uncommitted changes (= 89e8624, versions.py)" if dirty else ""
+            say(
+                "info",
+                f"results/{folder}: {k} runs measured with fake_spectra {str(fs)[:7]} and SkewerJAX-core {str(sj)[:7]}{note}",
+            )
     bad = {"missing"} | ({"warn"} if strict else set())
     return not any(level in bad for level, _ in rows)
 
@@ -170,6 +200,42 @@ def check_tng(have_fs: bool) -> bool:
     return all(checks.values())
 
 
+def check_order(have_fs: bool) -> bool:
+    """fake_spectra's tau does not depend on the order of its sightlines (the scaling runs hand them over shuffled)."""
+    from skewerjax.utils.paths import DATA_DIR
+
+    base = DATA_DIR / "TNG50-4"
+    if not (base / "snapdir_025").is_dir() or not have_fs:
+        say("skip", "the order check needs fake_spectra and TNG50-4 snapshot 25")
+        return True
+    import contextlib
+    import io
+    import tempfile
+
+    import numpy as np
+    from fake_spectra.spectra import Spectra
+    from skewerjax.simulations import ArepoHDF5Reader
+
+    from skewerjax_fs.sweeps import FS_LINES, RES_KMS, SNAP, shuffle_order, skewer_points
+
+    t0 = time.perf_counter()
+    H = ArepoHDF5Reader(base, SNAP).header
+    cofm = skewer_points(8, H.box_cMpc, "y") / H.code_length_cMpc
+    perm = shuffle_order(len(cofm))
+    axis = np.full(len(cofm), 2, dtype=np.int32)
+    taus = {}
+    with tempfile.TemporaryDirectory() as work, contextlib.redirect_stdout(io.StringIO()):
+        for name, cf in (("lattice", cofm), ("shuffled", cofm[perm])):
+            fs = Spectra(SNAP, str(base), cf, axis, res=RES_KMS, savefile="t.hdf5", savedir=work, reload_file=True, quiet=True)
+            taus[name] = [np.asarray(fs.get_tau(*ln)).copy() for ln in FS_LINES]
+    same = all(np.array_equal(a[perm], b) for a, b in zip(taus["lattice"], taus["shuffled"]))
+    say(
+        "ok" if same else "fail",
+        f"fake_spectra, 64 TNG50-4 skewers, lattice order against shuffled: tau equal bit for bit ({time.perf_counter() - t0:.0f} s)",
+    )
+    return same
+
+
 def main(argv=None) -> int:
     strict = "--strict" in (sys.argv[1:] if argv is None else argv)
     print("1. install")
@@ -181,6 +247,11 @@ def main(argv=None) -> int:
     print("3. TNG50-4: fake_spectra and SkewerJAX on the same skewers")
     if ok:
         ok = check_tng(have_fs)
+    else:
+        say("skip", "after a failure above")
+    print("4. fake_spectra: the order of the sightlines changes nothing")
+    if ok:
+        ok = check_order(have_fs)
     else:
         say("skip", "after a failure above")
     print("check: PASS" if ok else "check: FAIL")
