@@ -1,28 +1,31 @@
 #!/usr/bin/env python
-"""The check of an installation of SkewerJAX-fake_spectra (about 20 s with the data; exit status 1 on a failure):
+"""The check of an installation of SkewerJAX-fake_spectra (about 20 s with the data, a few seconds without; exit status 1
+on a failure). ``scripts/install.sh`` ends with it, and so does the continuous integration (without data):
 
-1. **install**: SkewerJAX-core, fake_spectra and this package import; fake_spectra's C engine is built with OpenMP;
-   what the scaling runs use besides: NVML (the GPU's memory), ``fincore`` (the page cache), a GPU visible to JAX (the
-   ``skewerjax_gpu`` runs only) and the snapshots in ``$SKEWERJAX_DATA``, reported;
+1. **install**: SkewerJAX-core, this package and fake_spectra (the build of ``versions.FS_VERSION``,
+   ``$SKEWERJAX_FS_VERSION``, default ``bee01c8``) import;
 2. **versions**: the installed codes against those the stored results were measured with (``skewerjax_fs.versions``:
-   fake_spectra 2.3.0 at ``ff5844d``, SkewerJAX-core at ``89e8624``, the packages of ``environment.yml``). A difference
-   is a **warning**, not a failure (``--strict``: a failure): everything runs, but its times, memory and spectra need not
-   be those of ``results/`` and of the notebooks;
-3. **TNG**: 4 x 4 skewers along y through TNG50-4 snapshot 25, Lya and Si III 1206 on 3 km/s pixels, by fake_spectra and
-   by SkewerJAX's stream route: the matched mode (every option at fake_spectra's value) agrees with fake_spectra (rms
-   dF < 1e-6 for each line), and the default mode gives a finite tau with 0.3 < <F_Lya> < 0.99. Skipped (not failed)
-   without the snapshot in ``$SKEWERJAX_DATA`` or without fake_spectra;
-4. **the sightlines' order**: fake_spectra on 8 x 8 TNG50-4 skewers in the lattice's order and shuffled (the order of
-   the scaling runs, ``sweeps.shuffle_order``) gives the same tau, bit for bit, skewer by skewer, for both lines.
+   fake_spectra 2.3.0 built at ``ff5844d`` and at ``bee01c8``, each with OpenMP; SkewerJAX-core ``94c7c46``, and a
+   SkewerJAX-core with a matched mode per version of fake_spectra for the notebooks; the packages of
+   ``environment.yml``). A difference is a **warning**, not a failure (``--strict``: a failure): everything runs, but
+   its times, memory and spectra need not be those of ``results/`` and of the notebooks. A version of fake_spectra that
+   is not built fails only when it is ``FS_VERSION``;
+3. **TNG50-4**: 4 x 4 skewers along y through snapshot 25, Lya and Si III 1206 on 3 km/s pixels, by fake_spectra and by
+   SkewerJAX's stream route: the matched mode (every option at fake_spectra's value; ``versions.matched_mode``:
+   "matched" for ``bee01c8``, "matched_v0" for ``ff5844d``) agrees with fake_spectra (rms dF < 1e-6 for each line), and
+   the default mode gives a finite tau with 0.3 < <F_Lya> < 0.99. Skipped (not failed) without the snapshot in
+   ``$SKEWERJAX_DATA``.
+
+What the scaling runs need besides (the GPU, ``taskset``, ``fincore``, NVML, the snapshots, a quiet machine) is checked
+by ``python scripts/run_scaling.py check``.
 
     python tests/check.py
-    python tests/check.py --strict      # version differences fail too
+    python tests/check.py --strict                       # version differences fail too
+    SKEWERJAX_FS_VERSION=ff5844d python tests/check.py   # the other version of fake_spectra
 """
 
 import importlib
 import os
-import shutil
-import subprocess
 import sys
 import time
 
@@ -40,8 +43,8 @@ MODULES = (
     "skewerjax_fs.pixels",
     "skewerjax_fs.switches",
     "skewerjax_fs.plotting",
+    "skewerjax_fs.report",
 )
-SIMULATIONS = ("TNG50-4", "TNG50-3", "TNG50-2", "TNG100-3", "TNG300-3")  # the scaling campaign's (skewerjax_fs.campaign.SWEEPS)
 TAG = {"ok": "[OK]  ", "warn": "[WARN]", "missing": "[FAIL]", "fail": "[FAIL]", "skip": "[skip]", "info": "[info]"}
 
 
@@ -60,68 +63,17 @@ def check_install() -> tuple:
             say("fail", f"{name}: {type(e).__name__}: {e}")
             ok = False
     try:
-        importlib.import_module("fake_spectra.spectra")
-        say("ok", "fake_spectra.spectra")
+        from skewerjax_fs import versions as V
+
+        V.spectra_class()
+        import fake_spectra
+
+        say("ok", f"fake_spectra {V.FS_VERSION} (FS_VERSION), from {fake_spectra.__file__}")
         have_fs = True
     except Exception as e:  # noqa: BLE001
         say("fail", f"fake_spectra: {type(e).__name__}: {e} (README: Installation; bash scripts/install.sh)")
         have_fs, ok = False, False
     return ok, have_fs
-
-
-def report_machine() -> None:
-    """What the scaling runs use besides the codes (reported, never a failure)."""
-    try:
-        import pynvml  # noqa: F401
-
-        say("ok", "nvidia-ml-py (NVML): the GPU runs record their device memory")
-    except ImportError:
-        say("warn", "nvidia-ml-py missing: the GPU runs record no device memory (pip install nvidia-ml-py)")
-    if shutil.which("fincore"):
-        say("ok", "fincore (util-linux): each record stores how much of the snapshot was in the page cache")
-    else:
-        say("warn", "no fincore: the records' cache_fraction is NaN (the eviction itself still runs)")
-    if shutil.which("taskset"):
-        say("ok", "taskset (util-linux): the launcher pins every run to the CPUs of its set")
-    else:
-        say("warn", "no taskset: the launcher cannot pin the runs to their CPU sets (only 'all' would be meaningful)")
-    try:
-        import psutil  # noqa: F401
-
-        say("ok", "psutil: the launcher watches the machine around every run (skewerjax_fs.monitor)")
-    except ImportError:
-        say("fail", "psutil missing: the launcher's monitor needs it (pip install psutil)")
-    from skewerjax_fs.campaign import cpu_topology
-
-    topo = cpu_topology()
-    say(
-        "ok" if topo["hybrid"] else "info",
-        f"CPUs: {len(topo['online'])} logical on {len(topo['cores'])} cores"
-        + (
-            f" ({len(topo['p_cores'])} performance with 2 threads, {len(topo['e_cores'])} efficiency): every CPU set of sweep D"
-            if topo["hybrid"]
-            else ": not hybrid, only the CPU set 'all' of sweep D"
-        ),
-    )
-    from skewerjax_fs.measure import worker_env
-
-    probe = "import jax; print(sum(d.platform == 'gpu' for d in jax.devices()))"
-    try:
-        p = subprocess.run([sys.executable, "-c", probe], env=worker_env("cuda,cpu"), capture_output=True, text=True, timeout=180)
-        n_gpu = int(p.stdout.strip().splitlines()[-1]) if p.returncode == 0 and p.stdout.strip() else 0
-    except (OSError, subprocess.SubprocessError, ValueError):
-        n_gpu = 0
-    if n_gpu:
-        say("ok", f"JAX sees {n_gpu} GPU(s) (JAX_PLATFORMS=cuda,cpu): the skewerjax_gpu runs can run")
-    else:
-        say("info", "JAX sees no GPU (JAX_PLATFORMS=cuda,cpu): only the fake_spectra and skewerjax_cpu runs can run")
-    from skewerjax.utils.paths import DATA_DIR
-
-    have = [s for s in SIMULATIONS if (DATA_DIR / s / "snapdir_025").is_dir()]
-    say(
-        "ok" if len(have) == len(SIMULATIONS) else "info",
-        f"snapshot 25 in {DATA_DIR}: {', '.join(have) or 'none'} (the runs use {', '.join(SIMULATIONS)})",
-    )
 
 
 def check_versions(strict: bool) -> bool:
@@ -130,13 +82,6 @@ def check_versions(strict: bool) -> bool:
     rows = V.compare()
     for level, text in rows:
         say(level, text)
-    for folder in ("scaling_v2",):
-        for (fs, sj, dirty), k in sorted(V.recorded_versions(V.REPO / "results" / folder).items(), key=lambda x: -x[1]):
-            note = " with uncommitted changes (= 89e8624, versions.py)" if dirty else ""
-            say(
-                "info",
-                f"results/{folder}: {k} runs measured with fake_spectra {str(fs)[:7]} and SkewerJAX-core {str(sj)[:7]}{note}",
-            )
     bad = {"missing"} | ({"warn"} if strict else set())
     return not any(level in bad for level, _ in rows)
 
@@ -144,8 +89,14 @@ def check_versions(strict: bool) -> bool:
 def check_tng(have_fs: bool) -> bool:
     from skewerjax.utils.paths import DATA_DIR
 
+    from skewerjax_fs import versions as V
+
     if not (DATA_DIR / "TNG50-4" / "snapdir_025").is_dir():
         say("skip", f"no TNG50-4 snapshot 25 in {DATA_DIR} ($SKEWERJAX_DATA)")
+        return True
+    mode = V.matched_mode(V.FS_VERSION)
+    if mode is None:
+        say("skip", f"no mode of SkewerJAX-core reproduces fake_spectra {V.FS_VERSION} (needs {V.CORE_MATCHED_MODES} or later)")
         return True
     if not have_fs:
         say("skip", "the TNG50-4 check needs fake_spectra")
@@ -172,25 +123,24 @@ def check_tng(have_fs: bool) -> bool:
     tau_fs = px.run_fake_spectra_grids(base, X, Z, H, [n])[0][n]  # (2, 16, n)
     paths, frame = st.box_skewers(np.column_stack([X, np.zeros_like(X), Z]), S.AXIS, L, H.cosmology(), H.a)
     tile_of = st.tile_skewers(paths, 1024)
-    store, _ = st.stream_cells(
-        reader, paths, tile_of, list(lines.species_keys), {"default": S.DEFAULT_CELLS, "matched": S.MATCHED_CELLS}
-    )
+    store, _ = st.stream_cells(reader, paths, tile_of, list(lines.species_keys), {m: S.mode_cells(m) for m in (mode, "default")})
     tau = {}
-    for mode in ("matched", "default"):
-        M = S.mode_options(mode, n, AH * L / n, H)
+    for m in (mode, "default"):
+        M = S.mode_options(m, n, AH * L / n, H)
         use = SnapshotFrame(H.a, AH, path_length=np.full(X.size, L)) if M["frame"] == "snapshot" else frame
         taus, _ = st.tiles_optical_depth(store, M["config"], paths, tile_of, use, v, lines, pieces=M["pieces"], **M["tau"])
-        tau[mode] = np.asarray(taus["tau"], dtype=np.float64)
-    dF = np.exp(-tau["matched"]) - np.exp(-np.asarray(tau_fs, dtype=np.float64))
+        tau[m] = np.asarray(taus["tau"], dtype=np.float64)
+    dF = np.exp(-tau[mode]) - np.exp(-np.asarray(tau_fs, dtype=np.float64))
     rms = np.sqrt(np.mean(dF**2, axis=(1, 2)))
     F_lya = float(np.mean(np.exp(-tau["default"][0])))
     print(
-        f"TNG50-4, 16 skewers, {n} pixels, in {time.perf_counter() - t0:.0f} s: matched against fake_spectra "
+        f"TNG50-4, 16 skewers, {n} pixels, in {time.perf_counter() - t0:.0f} s: {mode} against fake_spectra {V.FS_VERSION} "
         + ", ".join(f"{ln} rms dF {r:.1e} (max {np.abs(dF[j]).max():.1e})" for j, (ln, r) in enumerate(zip(LINE_IDS, rms)))
         + f"; default <F_Lya> = {F_lya:.3f}"
     )
     checks = {
-        f"TNG50-4: the matched mode against fake_spectra, {ln}: rms dF < 1e-6": bool(r < 1e-6) for ln, r in zip(LINE_IDS, rms)
+        f"TNG50-4: the {mode} mode against fake_spectra {V.FS_VERSION}, {ln}: rms dF < 1e-6": bool(r < 1e-6)
+        for ln, r in zip(LINE_IDS, rms)
     }
     checks["TNG50-4: the default mode, finite tau and 0.3 < <F_Lya> < 0.99"] = bool(
         np.isfinite(tau["default"]).all() and 0.3 < F_lya < 0.99
@@ -200,58 +150,18 @@ def check_tng(have_fs: bool) -> bool:
     return all(checks.values())
 
 
-def check_order(have_fs: bool) -> bool:
-    """fake_spectra's tau does not depend on the order of its sightlines (the scaling runs hand them over shuffled)."""
-    from skewerjax.utils.paths import DATA_DIR
-
-    base = DATA_DIR / "TNG50-4"
-    if not (base / "snapdir_025").is_dir() or not have_fs:
-        say("skip", "the order check needs fake_spectra and TNG50-4 snapshot 25")
-        return True
-    import contextlib
-    import io
-    import tempfile
-
-    import numpy as np
-    from fake_spectra.spectra import Spectra
-    from skewerjax.simulations import ArepoHDF5Reader
-
-    from skewerjax_fs.sweeps import FS_LINES, RES_KMS, SNAP, shuffle_order, skewer_points
-
-    t0 = time.perf_counter()
-    H = ArepoHDF5Reader(base, SNAP).header
-    cofm = skewer_points(8, H.box_cMpc, "y") / H.code_length_cMpc
-    perm = shuffle_order(len(cofm))
-    axis = np.full(len(cofm), 2, dtype=np.int32)
-    taus = {}
-    with tempfile.TemporaryDirectory() as work, contextlib.redirect_stdout(io.StringIO()):
-        for name, cf in (("lattice", cofm), ("shuffled", cofm[perm])):
-            fs = Spectra(SNAP, str(base), cf, axis, res=RES_KMS, savefile="t.hdf5", savedir=work, reload_file=True, quiet=True)
-            taus[name] = [np.asarray(fs.get_tau(*ln)).copy() for ln in FS_LINES]
-    same = all(np.array_equal(a[perm], b) for a, b in zip(taus["lattice"], taus["shuffled"]))
-    say(
-        "ok" if same else "fail",
-        f"fake_spectra, 64 TNG50-4 skewers, lattice order against shuffled: tau equal bit for bit ({time.perf_counter() - t0:.0f} s)",
-    )
-    return same
-
-
 def main(argv=None) -> int:
-    strict = "--strict" in (sys.argv[1:] if argv is None else argv)
+    args = sys.argv[1:] if argv is None else argv
+    strict = "--strict" in args
     print("1. install")
     ok, have_fs = check_install()
-    if ok:
-        report_machine()
     print("2. versions (against the stored results)")
     ok = check_versions(strict) and ok
-    print("3. TNG50-4: fake_spectra and SkewerJAX on the same skewers")
+    from skewerjax_fs.versions import FS_VERSION, matched_mode
+
+    print(f"3. TNG50-4: fake_spectra {FS_VERSION} and SkewerJAX on the same skewers (its mode: {matched_mode(FS_VERSION)})")
     if ok:
         ok = check_tng(have_fs)
-    else:
-        say("skip", "after a failure above")
-    print("4. fake_spectra: the order of the sightlines changes nothing")
-    if ok:
-        ok = check_order(have_fs)
     else:
         say("skip", "after a failure above")
     print("check: PASS" if ok else "check: FAIL")

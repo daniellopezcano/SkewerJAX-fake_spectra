@@ -1,4 +1,4 @@
-"""The scaling campaign of notebooks 3 and 4 (the second one, 2026-12): which runs make it, on which CPUs, in what
+"""The scaling campaign of notebooks 4 and 5 (the second one, 2026-12): which runs make it, on which CPUs, in what
 order, and how the notebooks read its records. ``scripts/run_scaling.py`` launches it; ``sweeps`` is the worker.
 
 **What is compared.** fake_spectra, every option at its default, its sightlines handed over shuffled (``sweeps``: its
@@ -45,9 +45,48 @@ import numpy as np
 from skewerjax_fs import sweeps as W
 
 REPO = Path(__file__).resolve().parents[1]
-RESULTS = REPO / "results" / "scaling_v2"  # the records of this campaign
+RESULTS = REPO / "results" / "scaling_v2"  # SkewerJAX's records of this campaign (fake_spectra's: ``fs_results``)
 LOGS = REPO / "logs" / "scaling_v2"  # the launcher's logs (git-ignored)
 SKEWERS = REPO / "results" / "skewers"  # the spectra kept (SAVE_TAU; git-ignored)
+
+
+def fs_results(version: str | None = None) -> Path:
+    """The records of fake_spectra's runs of this campaign for ``version`` (default ``versions.FS_VERSION``):
+    ``results/fs_<commit>/scaling_v2/``. Each version of fake_spectra has its own; SkewerJAX's are in ``RESULTS``."""
+    from skewerjax_fs.versions import fs_folder
+
+    return fs_folder("results", version) / "scaling_v2"
+
+
+class RecordDirs:
+    """Where the launcher reads and writes the records of a run: ``dirs / "<id>.json"`` is in ``fake_spectra`` for a
+    fake_spectra run (``<id>`` ends in ``_fake_spectra``), in ``skewerjax`` for the others."""
+
+    def __init__(self, skewerjax, fake_spectra):
+        self.skewerjax, self.fake_spectra = Path(skewerjax), Path(fake_spectra)
+
+    def __truediv__(self, name: str) -> Path:
+        return (self.fake_spectra if Path(name).stem.endswith("_fake_spectra") else self.skewerjax) / name
+
+    def mkdir(self, **kw):
+        self.skewerjax.mkdir(**kw)
+        self.fake_spectra.mkdir(**kw)
+
+    def __str__(self) -> str:
+        return f"{self.skewerjax} (SkewerJAX) and {self.fake_spectra} (fake_spectra)"
+
+
+def load_campaign(fs_version: str | None = None, skewerjax=RESULTS) -> dict:
+    """{id: record} of the campaign with the fake_spectra of ``fs_version`` (default ``versions.FS_VERSION``): SkewerJAX's
+    records from ``skewerjax`` and fake_spectra's from ``fs_results(fs_version)`` (``sweeps.load_records``; a record of
+    the other setup in either folder is left out)."""
+    sj = {k: r for k, r in W.load_records(skewerjax).items() if r.get("config", {}).get("setup") != "fake_spectra"}
+    folder = fs_results(fs_version)
+    fs = W.load_records(folder) if folder.is_dir() else {}
+    fs = {k: r for k, r in fs.items() if r.get("config", {}).get("setup") == "fake_spectra"}
+    return {**sj, **fs}
+
+
 V1_TIMES = Path(__file__).with_name("v1_times.json")  # the first campaign's wall times (2026-11; its records are in git
 # history, results/scaling/ at commit a2fd60c), for the estimates of ``estimate_s``
 

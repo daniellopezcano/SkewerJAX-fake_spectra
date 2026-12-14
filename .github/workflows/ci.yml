@@ -1,9 +1,9 @@
 # On every push and pull request, on a clean runner without data or GPU:
 #
 # - lint: the pre-commit hooks on every file (ruff, nbstripout, file checks);
-# - install: the installation exactly as a user makes it (`bash scripts/install.sh`: the submodule fake_spectra at its
-#   validated commit, SkewerJAX-core next to this repository, the conda environment of environment.yml, tests/check.py
-#   with its TNG50-4 step skipped). SkewerJAX-core is a private repository: this job reads it with the repository secret
+# - install: the installation exactly as a user makes it (`bash scripts/install.sh`: the submodule fake_spectra, its
+#   builds at ff5844d and bee01c8, SkewerJAX-core next to this repository, the conda environment of environment.yml,
+#   tests/check.py: the imports and the versions; its TNG50-4 step skips without data). SkewerJAX-core is a private repository: this job reads it with the repository secret
 #   SKEWERJAX_CORE_TOKEN (README: Continuous integration), and without it is skipped with a warning.
 name: ci
 
@@ -34,7 +34,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          submodules: recursive         # external/fake_spectra at the validated commit, with its CLOUDY tables
+          submodules: recursive         # external/fake_spectra (bee01c8), with its CLOUDY tables
       - name: Is SkewerJAX-core readable?
         id: core
         run: |

@@ -1,13 +1,21 @@
-"""The default (stream) mode against the matched mode, one option at a time (notebook 2).
+"""The default (stream) mode against the matched mode, one option at a time (notebook 2), and the default with
+fake_spectra's box conventions (notebooks 3 and 6, ``box_conventions_spec``).
 
 A calculation on the stream route is a **spec**: the gas physics of its cells (the options of ``gas_to_cells``, computed
 by the pass of ``stream.stream_cells``), its frame ("exact": the ``ExactFrame`` of ``stream.box_skewers``; "snapshot":
 fake_spectra's ``SnapshotFrame``) and the options of ``stream.tiles_optical_depth``. ``mode_spec`` reads both modes from
-SkewerJAX-core itself: the default is ``tiles_optical_depth``'s own defaults with ``modes.DEFAULT_CELLS``, the matched mode
-those defaults updated with ``modes.mode_options("matched", ...)`` and ``modes.MATCHED_CELLS``, so that nothing here can
-drift from the core. ``switched`` gives a spec with some options taken from another one; ``physics_configs`` the gas
+SkewerJAX-core itself: the default is ``tiles_optical_depth``'s own defaults with ``modes.DEFAULT_CELLS``, a matched mode
+those defaults updated with ``modes.mode_options(mode, ...)`` and ``modes.mode_cells(mode)``, so that nothing here can
+drift from the core. The core has one matched mode per version of fake_spectra (``modes.FAKE_SPECTRA``): "matched"
+follows bee01c8 (PR #77), "matched_v0" 2aebe44, whose options are also those of ff5844d (the PR's base); a spec records
+the version it follows (``"fake_spectra"``, None for the default). ``switched`` gives a spec with some options taken from another one; ``physics_configs`` the gas
 physics that a set of specs needs, for one pass; ``run_spec`` the optical depth of a spec; ``density_along`` the density
 of the pieces along the skewer, on equal position pixels.
+
+``box_conventions_spec`` is the default with fake_spectra's single-epoch periodic box (``BOX_CONVENTIONS``), read from the
+core's record of those values (``modes.matched_tau``) and not from the rest of the matched mode, which follows one given
+version of fake_spectra: fake_spectra's PR #77 (bee01c8) changed none of the five, so notebooks 3 and 6 compare the
+default with either version of fake_spectra through it.
 """
 
 from __future__ import annotations
@@ -19,6 +27,7 @@ import numpy as np
 
 TAU_OPTIONS = (  # the options of stream.tiles_optical_depth that set what is computed
     "pieces",
+    "chord_quadrature",
     "chord_weight",
     "profile",
     "detuning",
@@ -30,31 +39,41 @@ TAU_OPTIONS = (  # the options of stream.tiles_optical_depth that set what is co
     "aH_ref",
     "velocity_period",
     "tautail",
+    "tautail_metals",
     "pixel_average",
 )
 CELL_OPTIONS = ("mass_unit", "T_constants", "x_HI_model", "cloudy_density", "cloudy_interpolation")
+BOX_CONVENTIONS = ("velocity_period", "a_eff", "hubble_flow", "aH_ref", "pixel_average")
+"""fake_spectra's conventions of a single-epoch periodic box (notebook 2, family I): the period, one scale factor for the
+density, the linear Hubble flow and its slope, and what a pixel reports."""
+
+
+def box_conventions_spec(nbins: int, dv: float, H) -> dict:
+    """The spec of the default mode with fake_spectra's box conventions (``BOX_CONVENTIONS`` at its values,
+    ``modes.matched_tau``), on ``nbins`` pixels of ``dv`` [km/s] for the snapshot of header ``H``; every other option the
+    default's, the ``ExactFrame`` kept. The same for every version of fake_spectra: PR #77 changed none of the five."""
+    from skewerjax.simulations import modes as S
+
+    fs = S.matched_tau(nbins * dv, H.a, H.velfac_kms_per_cMpc)
+    return dict(mode_spec("default", nbins, dv, H), **{k: fs[k] for k in BOX_CONVENTIONS})
 
 
 def mode_spec(mode: str, nbins: int, dv: float, H) -> dict:
-    """The spec of SkewerJAX's ``mode`` ("default" or "matched") on ``nbins`` pixels of ``dv`` [km/s] for the snapshot of
-    header ``H``: dict(cells={gas_to_cells options}, frame="exact" | "snapshot", **{TAU_OPTIONS})."""
+    """The spec of SkewerJAX's ``mode`` ("default", "matched": fake_spectra bee01c8, or "matched_v0": 2aebe44 / ff5844d)
+    on ``nbins`` pixels of ``dv`` [km/s] for the snapshot of header ``H``: dict(cells={gas_to_cells options},
+    frame="exact" | "snapshot", fake_spectra=the version the mode follows (None for the default), **{TAU_OPTIONS})."""
     from skewerjax.simulations import modes as S
     from skewerjax.simulations import stream as st
 
     sig = inspect.signature(st.tiles_optical_depth).parameters
     tau = {k: sig[k].default for k in TAU_OPTIONS}
     mo = S.mode_options(mode, nbins, dv, H)
-    if mode == "default":
-        cells = dict(S.DEFAULT_CELLS)
-    elif mode == "matched":
-        cells = dict(S.MATCHED_CELLS)
-    else:
-        raise ValueError(f"mode must be 'default' or 'matched', got {mode!r}.")
+    cells = S.mode_cells(mode)
     unknown = sorted(set(mo["tau"]) - set(TAU_OPTIONS))
     if unknown:
         raise ValueError(f"mode_options({mode!r}) sets options this comparison does not know: {unknown}.")
     tau.update(pieces=mo["pieces"], **mo["tau"])
-    return dict(cells=cells, frame=mo["frame"], **tau)
+    return dict(cells=cells, frame=mo["frame"], fake_spectra=mo["fake_spectra"], **tau)
 
 
 def switched(base: dict, other: dict, keys=(), **extra) -> dict:

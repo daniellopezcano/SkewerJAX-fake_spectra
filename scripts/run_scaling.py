@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""The launcher of the scaling campaign of notebooks 3 and 4 (``skewerjax_fs.campaign``): it runs every run of the plan
+"""The launcher of the scaling campaign of notebooks 4 and 5 (``skewerjax_fs.campaign``): it runs every run of the plan
 in a fresh process pinned to its CPUs, on a machine it has checked is quiet, watches the machine while the run goes on,
 and stores one record per run.
 
@@ -26,7 +26,13 @@ Run it in ``screen`` or ``tmux`` (or ``nohup ... &``) so that a closed terminal 
    the memory guard, the OOM killer, a timeout, an exception, the launcher being stopped, and what else used the
    machine). A run the memory guard stops makes the larger n of its setup and line set in sweep A "skipped".
 
-**Files** (``--out``, ``--logs``): the records ``results/scaling_v2/<id>.json``; in ``logs/scaling_v2/`` (git-ignored)
+**Which fake_spectra**: ``versions.FS_VERSION`` (``$SKEWERJAX_FS_VERSION``, default ``bee01c8``; each version built in
+``external/builds/``), passed on to every worker. Its records go to the folder of that version, so that the versions
+never mix: to measure fake_spectra again with another version, ``SKEWERJAX_FS_VERSION=<commit> python
+scripts/run_scaling.py run --setups fake_spectra`` (SkewerJAX's records are shared by every version).
+
+**Files** (``--out``, ``--fs-out``, ``--logs``): the records ``results/scaling_v2/<id>.json`` (SkewerJAX) and
+``results/fs_<commit>/scaling_v2/<id>.json`` (fake_spectra, ``campaign.fs_results``); in ``logs/scaling_v2/`` (git-ignored)
 the log of every run ``<id>.log``, the launcher's ``runs.log``, ``status.md`` and ``status.json`` (rewritten after every
 run), ``current.json`` (the run in progress, its stage and progress) and ``launcher.lock`` (one launcher at a time).
 The spectra of the runs of ``campaign.SAVE_TAU`` go to ``--skewers-dir`` (default ``results/skewers/``).
@@ -54,6 +60,7 @@ from skewerjax_fs import campaign as C  # noqa: E402
 from skewerjax_fs import monitor as M  # noqa: E402
 from skewerjax_fs import sweeps as W  # noqa: E402
 from skewerjax_fs.measure import RECORD_PREFIX, worker_env  # noqa: E402
+from skewerjax_fs.versions import FS_VERSION, fs_env  # noqa: E402
 
 DONE = ("ok", "out_of_memory", "skipped")
 STOP = {"flag": False, "signal": None}
@@ -114,7 +121,7 @@ def run_one(c: dict, a, out: Path, logs: Path, lim: M.Limits, device, preflight:
     platforms = "cuda,cpu" if c["setup"] == "skewerjax_gpu" else "cpu"
     py = [sys.executable, "-u", "-m", "skewerjax_fs.sweeps", json.dumps(c), "--data", a.data]
     cmd = (["taskset", "-c", ",".join(map(str, cpus))] + py) if cpus is not None else py
-    env = worker_env(platforms, threads=len(cpus) if cpus is not None else None)
+    env = fs_env(env=worker_env(platforms, threads=len(cpus) if cpus is not None else None))  # this FS_VERSION
     log_path = logs / f"{c['id']}.log"
     t0 = time.time()
     status, guard, rec, stage, progress = "error", None, None, None, None
@@ -281,7 +288,7 @@ def selected(a, topo=None) -> list:
 
 
 def cmd_plan(a) -> int:
-    out = Path(a.out)
+    out = C.RecordDirs(a.out, a.fs_out)
     planned = selected(a)
     tot = rem = 0.0
     unknown = 0
@@ -315,7 +322,47 @@ def cmd_plan(a) -> int:
     return 0
 
 
+def prerequisites(a) -> None:
+    """What the runs need besides the codes (``tests/check.py`` checks those): reported, never a failure."""
+    import shutil
+
+    from skewerjax.utils.paths import DATA_DIR
+
+    try:
+        import pynvml  # noqa: F401
+
+        print("[OK]   NVML (nvidia-ml-py): the GPU runs record their device memory")
+    except ImportError:
+        print("[WARN] no NVML (pip install nvidia-ml-py): the GPU runs record no device memory, and the GPU is not watched")
+    for tool, why in (("taskset", "pins every run to the CPUs of its set"), ("fincore", "measures the page cache before a run")):
+        print(
+            f"[OK]   {tool} (util-linux): {why}"
+            if shutil.which(tool)
+            else f"[WARN] no {tool} (util-linux): the launcher {why[:-1]}s nothing"
+        )
+    probe = "import jax; print(sum(d.platform == 'gpu' for d in jax.devices()))"
+    try:
+        p = subprocess.run([sys.executable, "-c", probe], env=worker_env("cuda,cpu"), capture_output=True, text=True, timeout=180)
+        n_gpu = int(p.stdout.strip().splitlines()[-1]) if p.returncode == 0 and p.stdout.strip() else 0
+    except (OSError, subprocess.SubprocessError, ValueError):
+        n_gpu = 0
+    print(
+        f"[OK]   JAX sees {n_gpu} GPU(s): the skewerjax_gpu runs can run"
+        if n_gpu
+        else "[WARN] JAX sees no GPU: only the fake_spectra and skewerjax_cpu runs can run"
+    )
+    data = Path(a.data) if a.data else DATA_DIR
+    sims = sorted({c["sim"] for c in C.plan()})
+    have = [s for s in sims if (data / s / f"snapdir_{W.SNAP:03d}").is_dir()]
+    print(
+        f"[{'OK]  ' if len(have) == len(sims) else 'WARN]'} snapshot {W.SNAP} in {data}: {', '.join(have) or 'none'} "
+        f"(the runs use {', '.join(sims)})"
+    )
+
+
 def cmd_check(a) -> int:
+    prerequisites(a)
+    print()
     topo = C.cpu_topology()
     print(
         f"CPUs: {len(topo['online'])} logical, {len(topo['cores'])} physical cores; hybrid: {topo['hybrid']} "
@@ -348,7 +395,7 @@ def cmd_check(a) -> int:
 
 
 def cmd_status(a) -> int:
-    out, logs = Path(a.out), Path(a.logs)
+    out, logs = C.RecordDirs(a.out, a.fs_out), Path(a.logs)
     planned = selected(a)
     recs = {c["id"]: load(out, c["id"]) for c in planned}
     print(C.status_table({k: v for k, v in recs.items() if v is not None}, planned).replace("\n\n(", "\n("))
@@ -402,7 +449,7 @@ def _handle(sig, _frame):
 
 
 def cmd_run(a, planned=None) -> int:
-    out, logs = Path(a.out), Path(a.logs)
+    out, logs = C.RecordDirs(a.out, a.fs_out), Path(a.logs)
     out.mkdir(parents=True, exist_ok=True)
     logs.mkdir(parents=True, exist_ok=True)
     lock = open(logs / "launcher.lock", "a+")
@@ -430,7 +477,10 @@ def cmd_run(a, planned=None) -> int:
         log_line(logs, f"{len(missing)} runs need CPU sets this machine has not (e.g. {missing[0]}): they are left out")
         planned = [c for c in planned if c["id"] not in set(missing)]
     lim, dev = limits_from(a), M.data_device(a.data)
-    log_line(logs, f"launcher pid {os.getpid()}: {len(planned)} runs selected, records in {out}, data disk {dev}")
+    log_line(
+        logs,
+        f"launcher pid {os.getpid()}: {len(planned)} runs selected, fake_spectra {FS_VERSION}, records in {out}, data disk {dev}",
+    )
     failed = set()  # (setup, lines) that ran out of memory in sweep A: its larger n are skipped
     code = 0
     for c in planned:
@@ -530,6 +580,7 @@ def cmd_smoke(a) -> int:
     topo = C.cpu_topology()
     base = Path(a.logs).parent / "smoke"
     a.out, a.logs = str(base / "results"), str(base / "logs")
+    a.fs_out = str(base / "results" / f"fs_{FS_VERSION}")
     a.skewers_dir = str(base / "skewers")
     planned = []
     for cp in ("all", "P4"):
@@ -569,7 +620,10 @@ def main(argv=None) -> int:
     )
     sub = ap.add_subparsers(dest="cmd", required=True)
     common = argparse.ArgumentParser(add_help=False)
-    common.add_argument("--out", default=str(C.RESULTS), help="the records (default results/scaling_v2)")
+    common.add_argument("--out", default=str(C.RESULTS), help="SkewerJAX's records (default results/scaling_v2)")
+    common.add_argument(
+        "--fs-out", default=str(C.fs_results()), help=f"fake_spectra's records (default results/fs_{FS_VERSION}/scaling_v2)"
+    )
     common.add_argument("--logs", default=str(C.LOGS), help="the logs and status files (default logs/scaling_v2)")
     common.add_argument("--data", default=str(DATA_DIR), help="the simulations ($SKEWERJAX_DATA)")
     common.add_argument("--skewers-dir", default=str(C.SKEWERS), help="where the runs of campaign.SAVE_TAU keep their spectra")

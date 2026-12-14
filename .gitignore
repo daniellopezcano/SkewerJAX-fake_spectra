@@ -18,6 +18,9 @@ dist/
 .venv/
 venv/
 
+# fake_spectra built per version (scripts/build_fake_spectra.sh: external/builds/fs_<commit>/)
+external/builds/
+
 # data and caches written by the code (snapshots live outside the repository: $SKEWERJAX_DATA)
 .jax_cache/
 *.xla_dump/
@@ -27,6 +30,11 @@ logs/
 
 # the spectra kept by the scaling runs (campaign.SAVE_TAU: several GB)
 results/skewers/
+
+# the figures written by the notebooks (notebook 6: figures/presentation/)
+figures/
+# the notebooks as executed with an earlier fake_spectra (outputs kept, ~40 MB): local only
+notebooks/archive/
 
 # editors and OS
 .vscode/

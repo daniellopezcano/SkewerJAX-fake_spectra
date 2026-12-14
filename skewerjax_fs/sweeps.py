@@ -1,4 +1,4 @@
-"""The speed and memory of SkewerJAX's stream mode against fake_spectra (notebooks 3 and 4): one run per configuration
+"""The speed and memory of SkewerJAX's stream mode against fake_spectra (notebooks 4 and 5): one run per configuration
 (simulation, skewers per side, axis, line set, CPU set, setup), each in a fresh process, measured stage by stage, its
 record stored as JSON. ``skewerjax_fs.campaign`` says which configurations make the campaign and ``scripts/run_scaling.py``
 launches them (pinned to their CPUs, watched for interference); this module is the **worker** (``run``, ``main``) and
@@ -10,12 +10,13 @@ run's line set (``LINE_SETS``: Lyα only, or Lyα and Si III 1206), pixels of ``
 ``res``: n_v = int(v_max / res) pixels):
 
 * ``fake_spectra``: its ``Spectra`` with every option at its default (``res`` and the sightlines are its inputs), the
-  version of this repository (``external/fake_spectra``), one OpenMP thread per CPU of the run's set, ``get_tau`` once
+  version ``versions.FS_VERSION`` (``$SKEWERJAX_FS_VERSION``, default ``bee01c8``: its build in ``external/builds/``;
+  the record says which, ``versions.fake_spectra``), one OpenMP thread per CPU of the run's set, ``get_tau`` once
   per line. The sightlines are handed to it **shuffled** (``order="shuffled"``, a fixed seed): its C engine gives each
   OpenMP thread a contiguous block of the list (a static schedule), and TNG stores its outer fuzz (88 % of the gas of
   TNG50-2) in files that are slabs of the box across x, so with the skewers in the lattice's order a few threads did
   most of each file's work along y and z. Shuffled, every thread gets skewers from the whole box. fake_spectra computes
-  every sightline alone, so the order changes nothing in its tau (``tests/check.py`` checks it bit for bit); the
+  every sightline alone, so the order changes nothing in its tau (bit for bit, checked on 64 TNG50-4 skewers); the
   output stays in the shuffled order (the permutation is known), and is put back in the lattice's order only to be
   saved, after the measurement. ``order="lattice"`` hands them over in the lattice's order (the runs of 2026-11);
 * ``skewerjax_cpu``: SkewerJAX's stream route as ``stream.snapshot_optical_depth`` runs it (``stream_cells`` then
@@ -82,7 +83,7 @@ LINE_SETS = {
 }
 """The lines of a run: fake_spectra's ``get_tau`` arguments, in this order, and the same lines in SkewerJAX (one
 ``LineBundle``, the first the reference line)."""
-FS_LINES = LINE_SETS["lya_si3"]["fake_spectra"]  # Lya, Si III 1206 (tests/check.py)
+FS_LINES = LINE_SETS["lya_si3"]["fake_spectra"]  # Lya, Si III 1206
 LINE_IDS = LINE_SETS["lya_si3"]["skewerjax"]
 ORDERS = ("shuffled", "lattice")  # the order fake_spectra receives the sightlines in
 SHUFFLE_SEED = 20261201
@@ -328,8 +329,10 @@ def _progress(what: str, done: int, total: int) -> None:
 # --------------------------------------------------------------------------- the two codes
 def run_fake_spectra(c: dict, snap_base, H, T: Stages, keep: bool = False) -> tuple:
     """fake_spectra on the skewers (module docstring): (its facts and the C engine's calls (particles, seconds), the tau
-    of every skewer in the lattice's order (lines, N, n_v) when ``keep``, else None)."""
-    from fake_spectra.spectra import Spectra
+    of every skewer in the lattice's order (lines, N, n_v) when ``keep``, else None). The version is ``FS_VERSION``."""
+    from skewerjax_fs.versions import FS_VERSION, FS_VERSIONS, spectra_class
+
+    Spectra = spectra_class()  # the build of FS_VERSION
 
     lines = LINE_SETS[c.get("lines", "lya_si3")]["fake_spectra"]
     cofm = skewer_points(int(c["n"]), H.box_cMpc, c.get("axis", "y")) / H.code_length_cMpc  # [ckpc/h]
@@ -381,6 +384,8 @@ def run_fake_spectra(c: dict, snap_base, H, T: Stages, keep: bool = False) -> tu
         vmax=float(fs.vmax),
         kernel=int(fs.kernel_int),
         tautail=float(fs.tautail),
+        tautail_metals=float(fs.tautail * FS_VERSIONS[FS_VERSION]["metal_tautail_factor"]),  # bee01c8: tautail / 1000
+        fs_version=FS_VERSION,
         n_files=int(fs.snapshot_set.get_n_segments()),
         order=order,
         tau_bytes=int(sum(t.nbytes for t in taus)),

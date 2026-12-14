@@ -1,13 +1,15 @@
 # The environment of SkewerJAX-fake_spectra (Python 3.11, JAX 0.6.2 with the CUDA 12 plugin: the versions the stored
-# results were measured with, skewerjax_fs/versions.py). It installs fake_spectra from the git submodule
-# external/fake_spectra (built with a C++ compiler and OpenMP), SkewerJAX-core from ../SkewerJAX-core (next to this
-# repository) and this repository, both editable. `bash scripts/install.sh` fetches both and creates it; by hand, from the
-# repository root:
+# results were measured with, skewerjax_fs/versions.py). It installs SkewerJAX-core from ../SkewerJAX-core (next to this
+# repository) and this repository, both editable. fake_spectra is not installed here: it is built once per version the
+# repository compares (ff5844d, bee01c8) into external/builds/ (scripts/build_fake_spectra.sh, a C++ compiler with
+# OpenMP), and $SKEWERJAX_FS_VERSION picks one. `bash scripts/install.sh` fetches both codes, creates it and builds
+# fake_spectra; by hand, from the repository root:
 #
-#   git submodule update --init --recursive             # fake_spectra at its validated commit, with its CLOUDY tables
+#   git submodule update --init --recursive             # fake_spectra's sources, with its CLOUDY tables
 #   git clone <SkewerJAX-core url> ../SkewerJAX-core     # when not there already
 #   conda env create -f environment.yml
 #   conda activate sjx-fs
+#   bash scripts/build_fake_spectra.sh                  # fake_spectra ff5844d and bee01c8, in external/builds/
 #   python -m ipykernel install --user --name sjx-fs --display-name sjx-fs
 #   python tests/check.py                               # the installation and its versions
 #
@@ -38,6 +40,5 @@ dependencies:
       - ruff==0.17.3
       - pre-commit==4.7.0
       - nbstripout==0.9.1
-      - ./external/fake_spectra             # the git submodule (upstream fake_spectra at ff5844d), built with OpenMP
       - -e ../SkewerJAX-core
       - -e .

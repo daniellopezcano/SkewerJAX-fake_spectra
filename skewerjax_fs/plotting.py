@@ -5,9 +5,12 @@ palette, the colour maps, the labels, the panel letters):
   ``calculation_curves``;
 * notebook 2 (the default against the matched mode): ``plot_switch``, and ``plot_dag``, the architecture of this
   repository (``dag.FS_DAG``: SkewerJAX-core's pipeline with fake_spectra as the external reference);
-* notebook 3 (time): ``plot_sweep_stages``, ``plot_sweep_scaling``, ``plot_sweep_cpu``, ``plot_sweep_threads`` (the
+* notebook 3 (the default against fake_spectra's two kernels): ``plot_switch``;
+* notebook 4 (memory): ``plot_sweep_timelines``, ``plot_sweep_memory_stages``, ``plot_sweep_memory_scaling``;
+* notebook 5 (time): ``plot_sweep_stages``, ``plot_sweep_scaling``, ``plot_sweep_cpu``, ``plot_sweep_threads`` (the
   CPU sets), ``plot_line_sets`` (Lyα against Lyα + Si III);
-* notebook 4 (memory): ``plot_sweep_timelines``, ``plot_sweep_memory_stages``, ``plot_sweep_memory_scaling``.
+* notebooks 4 and 5, two versions of fake_spectra: ``plot_fs_versions`` (its time and memory and SkewerJAX's speed-ups
+  with each, the reference version dashed).
 
 The sweep figures take the rows of ``campaign.rows`` (one per configuration: ``x``, ``label``, ``tick``, ``records``
 {setup: the mean of its runs}, ``missing``).
@@ -74,6 +77,9 @@ CALCULATION_STYLES = {
     "fake_spectra": dict(
         color=CODE_MODES["fake_spectra"]["color"], ls="-", lw=5.0, alpha=0.55, marker="D", ms=4.0, label="fake_spectra"
     ),
+    "fake_spectra_ref": dict(
+        color=PALETTE["yellow"], ls=(0, (5, 2)), lw=2.0, alpha=0.95, marker="v", ms=4.0, label="fake_spectra (reference version)"
+    ),  # the version the current one is compared with (versions.FS_REFERENCE), dashed
     "matched": dict(
         color=CODE_MODES["matched"]["color"], ls=(0, (4, 2)), lw=2.2, alpha=0.95, marker="o", ms=4.0, label="SkewerJAX matched"
     ),
@@ -316,7 +322,7 @@ def plot_switch(
     figsize=None,
 ):
     """Calculations of one line on the same pixels ``x`` (v [km/s], or y [cMpc] for ``n``), and their differences
-    (notebook 2). For each quantity of ``rows``, a panel of the curves and a panel of the differences: tau
+    (notebooks 2 and 3). For each quantity of ``rows``, a panel of the curves and a panel of the differences: tau
     and n on log axes (down to the smallest value in view, at most ``log_decades`` below the largest), F (with ``weak``,
     1 - F on a log axis, for a line whose F is 1 to many digits); the differences, at every pixel, are the relative
     (ref - y) / ref for tau and n (``relative_to_reference``: none where ref = 0) and F_ref - F, on a symmetric-log axis
@@ -408,7 +414,8 @@ def plot_switch(
         res_ax.set_ylabel(res_label)
     axs[-1].set_xlim(x[0] - 0.5 * (x[1] - x[0]), x[-1] + 0.5 * (x[1] - x[0]))
     axs[-1].set_xlabel(xlabel or (LABELS["y"] if rows[0] == "n" else LABELS["v"]))
-    legend = _legend(axs[0], loc="upper right", ncols=len(styled), fontsize=FONT_MIN["legend"], handlelength=3.5)
+    ncols = len(styled) if len(styled) <= 4 else 3  # more than 4 curves (both versions of fake_spectra): two rows
+    legend = _legend(axs[0], loc="upper right", ncols=ncols, fontsize=FONT_MIN["legend"], handlelength=3.5)
     for handle in legend.legend_handles:  # as in the panel, at least thick enough to tell the colour and the dash
         handle.set_linewidth(max(handle.get_linewidth(), 2.5))
     add_panel_letters(axs)
@@ -417,7 +424,7 @@ def plot_switch(
     return fig, axs
 
 
-# --------------------------------------------------------------------------- notebooks 3 and 4: the sweeps (``sweeps``)
+# --------------------------------------------------------------------------- notebooks 4 and 5: the sweeps (``sweeps``)
 # One colour, marker and line style per setup, the same in every figure of both notebooks; one colour per stage.
 SWEEP_SETUP_STYLES = {
     "fake_spectra": dict(color=PALETTE["grey"], marker="s", ls="-", lw=2.8, name="fake_spectra"),
@@ -531,7 +538,7 @@ def _gpu_patch():
 
 
 def plot_sweep_stages(rows: list, *, figsize=None):
-    """Where the time goes, one row per configuration of a sweep (notebook 3; ``campaign.rows``): (a) the wall time
+    """Where the time goes, one row per configuration of a sweep (notebook 5; ``campaign.rows``): (a) the wall time
     of each setup stacked by stage (``sweeps.COMMON_STAGES``) on a time axis shared by every row, the stages that ran on
     the GPU hatched, and after each bar its total, its JIT warm-up and its speed-up over fake_spectra; (b) each stage's
     share. A setup without a record says why. Returns (fig, axs (n, 2))."""
@@ -696,7 +703,7 @@ def _row_ticks(axes, rows, ticks: bool):
 
 
 def plot_sweep_scaling(rows: list, *, xlabel: str, per: str = "skewer", per_value=None, ticks: bool = False, figsize=(22, 13)):
-    """How each stage and the total scale along a sweep (notebook 3): (a)-(c) one panel per setup on a shared time axis,
+    """How each stage and the total scale along a sweep (notebook 5): (a)-(c) one panel per setup on a shared time axis,
     every stage of ``sweeps.COMMON_STAGES`` (above 1 % of the total somewhere) and the total against the sweep's
     parameter, log-log, with the slope of each, the stage on the GPU dashed with triangles, and in (b), (c) fake_spectra's
     total as a wide grey line for reference; (d) the totals of the three
@@ -763,7 +770,7 @@ def plot_sweep_scaling(rows: list, *, xlabel: str, per: str = "skewer", per_valu
 
 
 def plot_sweep_cpu(rows: list, *, xlabel: str, threads=32, ticks: bool = False, figsize=(22, 13)):
-    """The machine time along a sweep (notebook 3): the CPU time of each process (user + system, summed over its
+    """The machine time along a sweep (notebook 5): the CPU time of each process (user + system, summed over its
     threads; ``sweeps.cpu_stages``), in the layout of ``plot_sweep_scaling``. (a)-(c) one panel per setup on a shared
     axis: every stage of ``sweeps.CPU_STAGES``, the total, and ``threads`` x the wall time (the machine the run held,
     dotted); for the GPU setup, the wall time of the tau sum (dashed triangles: the host's planning and packing and the
@@ -839,7 +846,7 @@ def plot_sweep_cpu(rows: list, *, xlabel: str, threads=32, ticks: bool = False, 
 
 
 def plot_sweep_threads(rows: list, *, figsize=(22, 13)):
-    """How each setup scales with the CPUs it is given (notebook 3, sweep D; ``campaign.rows(records, "D")``, x = the
+    """How each setup scales with the CPUs it is given (notebook 5, sweep D; ``campaign.rows(records, "D")``, x = the
     threads of the set, labelled by the set): (a)-(c) one panel per setup, the wall time of every stage of
     ``sweeps.COMMON_STAGES`` (above 1 % of the total somewhere) and the total, with the ideal scaling of the total from the
     smallest set (time x threads_0 / threads, dotted); (d) the totals of the three setups with the min-max over the runs
@@ -906,7 +913,7 @@ def plot_sweep_threads(rows: list, *, figsize=(22, 13)):
 
 
 def plot_line_sets(rows_by_lines: dict, *, xlabel: str, ticks: bool = False, figsize=(22, 7.5)):
-    """Lyα alone against Lyα + Si III along a sweep (notebook 3; ``rows_by_lines`` {line set: ``campaign.rows``}): (a) the
+    """Lyα alone against Lyα + Si III along a sweep (notebook 5; ``rows_by_lines`` {line set: ``campaign.rows``}): (a) the
     total of every setup for each line set (solid: both lines, dashed: Lyα); (b) what the second line costs each setup,
     total(Lyα + Si III) / total(Lyα); (c) SkewerJAX's speed-up over fake_spectra for each line set. Returns (fig, axs (3,))."""
     from skewerjax_fs.sweeps import LINE_SETS, SETUPS
@@ -975,6 +982,71 @@ def plot_line_sets(rows_by_lines: dict, *, xlabel: str, ticks: bool = False, fig
     _plain_log_ticks(axs[2])
     time_marks(axs[0], "y")
     _row_ticks(axs, pick[keys[0]], ticks)
+    add_panel_letters(list(axs))
+    return fig, axs
+
+
+def plot_fs_versions(
+    rows_ref: list, rows_new: list, *, xlabel: str, names=("ref", "new"), ticks: bool = False, figsize=(22, 7.5)
+):
+    """fake_spectra measured with two of its versions along a sweep (notebooks 4 and 5; ``campaign.rows`` of
+    ``campaign.load_campaign(version)`` for each, the SkewerJAX setups the same records in both): (a) the total of every
+    setup, fake_spectra with each version (``names[0]``, the reference, dashed; ``names[1]`` solid); (b) SkewerJAX's
+    speed-up over fake_spectra with each version; (c) the peak anonymous memory, fake_spectra with each version.
+    Returns (fig, axs (3,))."""
+    from skewerjax_fs.sweeps import SETUPS
+
+    a, b = names
+    common = sorted(set(r["x"] for r in rows_ref) & set(r["x"] for r in rows_new))
+    if not common:
+        raise ValueError("no configuration measured with both versions")
+    pick = {k: [r for r in rows if r["x"] in common] for k, rows in ((a, rows_ref), (b, rows_new))}
+    x = np.array(common, dtype=float)
+    total = lambda r: sum(r["stages"].values())  # noqa: E731
+    peak = lambda r: r["peak"]["anon_GB"]  # noqa: E731
+    fig, axs = plt.subplots(1, 3, figsize=figsize, layout="constrained", sharex=True)
+    fs = SWEEP_SETUP_STYLES["fake_spectra"]
+    for k, ls in ((a, "--"), (b, "-")):
+        for ax, f in ((axs[0], total), (axs[2], peak)):
+            ax.plot(
+                x,
+                _series(pick[k], "fake_spectra", f),
+                color=fs["color"],
+                marker=fs["marker"],
+                ls=ls,
+                lw=2.8,
+                ms=8,
+                label=f"fake_spectra {k}",
+            )
+    for setup in SETUPS[1:]:
+        st = SWEEP_SETUP_STYLES[setup]
+        for ax, f in ((axs[0], total), (axs[2], peak)):
+            ax.plot(x, _series(pick[b], setup, f), color=st["color"], marker=st["marker"], ls="-", lw=2.2, ms=7, label=st["name"])
+        for k, ls in ((a, "--"), (b, "-")):
+            axs[1].plot(
+                x,
+                _series(pick[k], "fake_spectra", total) / _series(pick[k], setup, total),
+                color=st["color"],
+                marker=st["marker"],
+                ls=ls,
+                lw=2.2,
+                ms=8,
+                label=f"{st['name']}, over fake_spectra {k}",
+            )
+    axs[0].set_title("total", fontsize=FONT_MIN["title"])
+    axs[1].set_title("speed-up over fake_spectra", fontsize=FONT_MIN["title"])
+    axs[1].axhline(1.0, color=DIM, lw=1.2)
+    axs[2].set_title("peak anonymous memory", fontsize=FONT_MIN["title"])
+    for k, ax in enumerate(axs):
+        ax.set_xscale("log")
+        ax.set_yscale("log")
+        ax.set_xlabel(xlabel)
+        ax.set_ylabel({0: "wall time [s]", 1: "speed-up", 2: "memory [GB]"}[k])
+        _legend(ax, loc="best", fontsize=FONT_MIN["legend"] - 1)
+    _plain_log_ticks(axs[1])
+    _plain_log_ticks(axs[2])
+    time_marks(axs[0], "y")
+    _row_ticks(axs, pick[b], ticks)
     add_panel_letters(list(axs))
     return fig, axs
 

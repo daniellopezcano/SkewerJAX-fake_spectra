@@ -2,12 +2,104 @@
 
 ## Unreleased
 
-- **The second scaling campaign, ready to run** (`results/scaling_v2/`; the first, `results/scaling/`, is kept). Nothing
+- **fake_spectra fixed upstream; two versions side by side** (2026-12-13). Upstream pull request #77 (head `bee01c8`)
+  fixed what this repository had found in fake_spectra: the top hat and Voronoi kernels kept 7/8 of each cell's column
+  in $\tau$ (now all of it); the species masses were $A\,m_p$ instead of $A\,m_u$ (densities and $\tau$ 0.73 % low, $b$
+  0.36 % low); each cell's chord was always sampled at 7 points (now 16 to 256 intervals, at most $b/2$ apart); metal
+  lines stopped each cell at `tautail` $= 10^{-7}$ (now $10^{-10}$); the self-shielding fit was given the total gas
+  density (now the hydrogen density). This repository now runs `bee01c8` by default and keeps `ff5844d`, the version of
+  every earlier result, runnable and comparable. fake_spectra's own code is not modified.
+  - **The old version is `ff5844d`**, not `2aebe44`: every record of the second campaign says `ff5844d`, the copy that
+    was installed matches its sources byte for byte, and pull request #77 is based on it (`2aebe44`, 2026-08-15, is 12
+    commits older).
+  - **Builds per version** (`scripts/build_fake_spectra.sh`, new): each commit of `versions.FS_VERSIONS` (`ff5844d`,
+    `bee01c8`) is built from the submodule, with its CLOUDY tables, into `external/builds/fs_<commit>/` (git-ignored,
+    with a `BUILD.json`); `install.sh` builds both and removes a fake_spectra installed into the environment itself
+    (`environment.yml` no longer installs it). The `ff5844d` build gives the same $\tau$ bit for bit as the copy installed
+    before. The submodule now points at `bee01c8`.
+  - **One setting** (`versions.FS_VERSION`, `$SKEWERJAX_FS_VERSION`, default `bee01c8`): importing `skewerjax_fs`
+    puts that build first on `sys.path` (`versions.use_fake_spectra`), so every runner, notebook, worker and
+    `tests/check.py` imports it; `versions.spectra_class` checks it. Every result says which (`code_versions`: the
+    build and its commit; `run_fake_spectra` and `pixels` facts: `fs_version`, `tautail_metals`).
+  - **Results per version**: `versions.fs_folder`, `save_fs_result` and `load_fs_result` (the spectra of notebooks 1, 3
+    and 6, `results/fs_<commit>/<name>.npz` with the commit in `meta`; the current version is always computed, never
+    read back); the campaign's fake_spectra records go to `results/fs_<commit>/scaling_v2/` (`campaign.fs_results`,
+    `RecordDirs`, `load_campaign`; `run_scaling.py --fs-out`), and the 42 records of `ff5844d` were moved there
+    unchanged. Notebook 6's figures go to `figures/presentation/fs_<commit>/`.
+  - **The notebooks compare both** (`FS_REFERENCE = "ff5844d"`): every fake_spectra number, table and figure shows
+    `ff5844d` next to `bee01c8` (old | new | change tables, `ff5844d` dashed in the figures; new
+    `report.fs_versions_table`, `plotting.plot_fs_versions`, `CALCULATION_STYLES["fake_spectra_ref"]`). The notebooks
+    as executed with `ff5844d` are kept in `notebooks/archive/fs_ff5844d/` (git-ignored).
+  - **Figure 4 of notebook 6** shows fake_spectra's Voronoi mode as it is: the $\frac87\,m_p/m_u$ correction and its
+    asterisk are gone.
+  - **The matched mode follows `bee01c8`.** SkewerJAX-core has one matched mode per version: `"matched"` reproduces
+    `bee01c8` and `"matched_v0"` the options of `ff5844d` (those of fake_spectra 2aebe44). `versions.matched_mode`
+    (new) gives the mode of a version; `switches.mode_spec` takes both modes and the new options `chord_quadrature` and
+    `tautail_metals`. Step 3 of `tests/check.py` runs fake_spectra `FS_VERSION` against its mode, with no child process
+    (rms $\Delta F$ $1.1 \times 10^{-7}$ for Lyα and $1.0 \times 10^{-8}$ for Si III with `bee01c8`; $1.5 \times
+    10^{-7}$ and $1.0 \times 10^{-8}$ with `ff5844d`). Notebook 1 compares `"matched"` with `bee01c8` and `"matched_v0"`
+    with `ff5844d` (table 3: $\|\Delta\tau\|/\|\tau\| \le 1.4 \times 10^{-7}$ and $9.1 \times 10^{-7}$, against $3.1 \times
+    10^{-7}$ and $1.7 \times 10^{-6}$), and its figures per level take `bee01c8` as the reference. Notebook 2 measures
+    the default against `bee01c8`. `mass_unit` and `chord_weight` are no longer differences, and `chord_quadrature`
+    and `tautail_metals` are new ones. The gap falls from rms $\Delta F = 0.059$ to 0.049 for Lyα, and to 0.025 once
+    the box conventions are set (0.042 with `ff5844d`). What is left is the spheres' smoothing over neighbouring cells,
+    no longer a normalisation, and the constants fall from $2.1 \times 10^{-3}$ to $1.1 \times 10^{-5}$. Its run
+    against `ff5844d` is kept as `archive/fs_ff5844d/2_differences.ipynb`, executed again with `"matched_v0"`. It
+    reproduces the earlier outputs except two Si III rows, A of `pieces` and of `chord_weight` ($\|\Delta\tau\|/\|\tau\|$
+    0.39 → 0.50 and 0.53): an error of SkewerJAX-core's windowed engine on chord points, now fixed there, had made both
+    0.39. Notebooks 3 and 6 now take fake_spectra's box conventions from `switches.box_conventions_spec` (new) instead
+    of the matched mode.
+  - **The campaign's fake_spectra runs measured again with `bee01c8`** (2026-12-13; the 42 runs, under the conditions
+    of the `ff5844d` ones: cold page cache, the same CPU sets and pixels, SkewerJAX-core `94c7c46`, none flagged by the
+    monitor), into `results/fs_bee01c8/scaling_v2/`; SkewerJAX's records are unchanged. fake_spectra's memory is the
+    same; its time is the same with $32^2$ skewers (+1–2 %, reading the snapshot dominates) and grows with the work of
+    its C engine: at $512^2$ skewers 1.4 to 2.1 times longer for Lyα (TNG50-2 385 → 559 s, TNG300-3 287 → 582 s) and
+    1.8 to 3.1 times for Lyα + Si III (TNG50-2 899 → 1,608 s, TNG300-3 495 → 1,549 s). SkewerJAX on the GPU is then
+    1.6–3.7× faster than fake_spectra for Lyα (1.0–1.8× against `ff5844d`) and 3.8–7.3× for Lyα + Si III (1.6–2.3×).
+  - **Notebook 6, figures 6 and 7** (new): fake_spectra before and after the pull request, in the notebook's style:
+    its wall time against the number of skewers (sweep A) for both line sets, with SkewerJAX on the GPU, and Si III's
+    $\tau$ on the TNG50-3 skewer of figure 4, both kernels of both versions against SkewerJAX's default (Si III's column
+    0.80 and 0.97 of SkewerJAX's with `bee01c8`, 0.022 and 0.025 with `ff5844d`). fake_spectra's runs of the notebook
+    also compute Si III, after Lyα's time and peak memory are taken (figure 5 unchanged); `results/fs_<commit>/6_*.npz`
+    hold `tau_si3`.
+  - **Notebook 6**: figure 4 with `ff5844d` drawn on it has its legend in two rows (it ran off the figure), and its
+    table of files has the numbers of `bee01c8` (`ff5844d`'s in brackets). Notebook 3 gives fake_spectra's line numbers
+    for `bee01c8`, whose docstring of `Spectra` now says that the top hat is the default for Arepo.
+  - **`tests/check.py` reduced to the installation** (three steps: the imports, the versions, the TNG50-4 check of the
+    matched mode against fake_spectra). What the scaling runs need besides (NVML, `taskset`, `fincore`, a GPU, the
+    snapshots) is reported by `scripts/run_scaling.py check`; the check of fake_spectra's sightline order (the same
+    $\tau$ bit for bit, lattice order or shuffled) was a validation of the campaign's protocol, made with both versions,
+    and is no longer repeated at every installation. `versions.recorded_versions` removed (unused).
+  - **SkewerJAX-core `b4484e2`** (its matched mode per version) is needed by the notebooks and step 3 of
+    `tests/check.py`; step 2 warns when the installed SkewerJAX-core has no matched mode for a version of fake_spectra.
+    The README says how to measure with `94c7c46`, the commit of the stored records, and how to redo the scaling
+    tests (from scratch, in part, or for one version of fake_spectra).
+  - **`notebooks/archive/` is git-ignored now**: its rule in `.gitignore` had a comment on the same line, which made it
+    a pattern that matched nothing.
+
+- **New notebook `6_presentation_figures`**: five figures for slides, in SkewerJAX-core's dark style with large text and
+  the colours of notebooks 3 to 5 (SkewerJAX on the GPU green, fake_spectra grey; in the spectra SkewerJAX blue,
+  fake_spectra's top hat orange, its Voronoi mode purple), saved as PNG and PDF in `figures/presentation/` (git-ignored, new entry in
+  `.gitignore`): the wall time against the number of skewers and the cost of a second line (TNG50-2, SkewerJAX on the
+  GPU), the speed-up on every simulation of sweeps B and C, one TNG50-3 skewer against fake_spectra's top hat and its
+  Voronoi mode (normalisation taken out), and the peak memory of an exact Voronoi calculation of $512^2$ TNG50-2
+  skewers, fake_spectra's Voronoi mode extrapolated from its peak measured on TNG50-4 and TNG50-3.
+- **New notebook `3_comparison`**: on one skewer at 0.1 km/s (TNG50-3 by default, `SIM` in the notebook), SkewerJAX's
+  default with fake_spectra's box conventions (`velocity_period`, `a_eff`, `hubble_flow` with its `aH_ref`,
+  `pixel_average`, from `switches.switched`) against fake_spectra's two kernels: the top hat, which `get_kernel()`
+  chooses for every TNG snapshot (no `SmoothingLength`), and `kernel="voronoi"`, its reconstruction of the cells along
+  the line. Their numbers, the figures of `plot_switch`, and what is left of the Voronoi mode's difference once 7/8 (its
+  7 points per piece) and $m_u/m_p$ (its mass unit) are taken out. The Voronoi mode holds every gas cell in memory
+  (~140 bytes per cell: 22.5 GB on TNG50-3), so TNG50-2 does not fit on this machine.
+- **Notebooks renumbered**: `3_scaling_test_time` is now `5_scaling_test_time`; `4_scaling_test_mem` keeps its number.
+  The references in the notebooks, the docstrings, `plot_switch` and the README follow. Notebooks 4 and 5 committed with
+  their outputs cleared, as the pre-commit hook (nbstripout) does.
+- **The second scaling campaign, ready to run** (`results/scaling_v2/`; the first one's records were removed later, below). Nothing
   computed by either code changes; what changes is how they are called, what is varied and how the runs are watched.
   - **fake_spectra receives its sightlines shuffled** (a fixed permutation, `sweeps.shuffle_order`): its static OpenMP
     schedule over sightlines in the lattice's order left most threads idle on TNG's outer-fuzz files (slabs of the box
     across x), which made it 2.7-3.6 times slower along y and z. Its tau is the same bit for bit (`tests/check.py`, new
-    step 4); the output stays in the shuffled order inside the measured run.
+    step 4, removed again on 2026-12-14); the output stays in the shuffled order inside the measured run.
   - **The first campaign's records removed** from `results/scaling/` (in git history at `a2fd60c`); their wall times
     stay in `skewerjax_fs/v1_times.json` for the launcher's estimates (`campaign.V1_TIMES`).
   - **Two line sets**: Lyα alone and Lyα + Si III 1206 (`sweeps.LINE_SETS`) in sweeps A, B and C; sweep D (the CPUs)

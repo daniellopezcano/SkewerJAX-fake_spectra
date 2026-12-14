@@ -5,14 +5,18 @@
 #   bash scripts/install.sh --env NAME      # another environment (and kernel) name
 #   bash scripts/install.sh --no-check      # without tests/check.py at the end
 #
-# 1. fake_spectra: the git submodule external/fake_spectra at its validated commit, with its own submodule (the CLOUDY
-#    tables), fetched when the clone was made without --recurse-submodules;
+# 1. fake_spectra: the git submodule external/fake_spectra (upstream at bee01c8, the head of pull request #77), with its
+#    own submodule (the CLOUDY tables), fetched when the clone was made without --recurse-submodules;
 # 2. SkewerJAX-core: ../SkewerJAX-core, next to this repository (SkewerJAX-stats and SkewerJAX-convergence use the same
 #    copy), cloned when missing from the same GitHub account as this clone's origin (or $SKEWERJAX_CORE_URL);
-# 3. the conda environment of environment.yml (fake_spectra built from external/, SkewerJAX-core and this repository
-#    editable); when it exists already, the three are installed into it again (after a pull, or a new submodule commit);
-# 4. the Jupyter kernel of the notebooks;
-# 5. tests/check.py: the installation, its versions against those of results/, one TNG50-4 check (skipped without data).
+# 3. the conda environment of environment.yml (SkewerJAX-core and this repository editable); when it exists already,
+#    both are installed into it again (after a pull);
+# 4. fake_spectra, built once per version this repository compares (skewerjax_fs/versions.py FS_VERSIONS: ff5844d and
+#    bee01c8) into external/builds/fs_<commit>/ (scripts/build_fake_spectra.sh); $SKEWERJAX_FS_VERSION picks one, default
+#    bee01c8. A copy installed into the environment itself (by an earlier install.sh) is removed: fake_spectra is always
+#    one of the builds;
+# 5. the Jupyter kernel of the notebooks;
+# 6. tests/check.py: the installation, its versions against those of results/, the TNG50-4 check (skipped without data).
 #
 # Needs git, conda, and a C++ compiler with OpenMP (fake_spectra builds a single-threaded engine without it).
 set -euo pipefail
@@ -23,7 +27,7 @@ while [[ $# -gt 0 ]]; do
     case "$1" in
         --env) ENV="$2"; shift 2 ;;
         --no-check) CHECK=0; shift ;;
-        -h|--help) sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h|--help) sed -n '2,21p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) echo "unknown option: $1 (--help)" >&2; exit 2 ;;
     esac
 done
@@ -63,11 +67,18 @@ fi
 step "the conda environment $ENV"
 cd "$REPO"
 if conda env list | awk '{print $1}' | grep -qx "$ENV"; then
-    echo "$ENV exists: installing fake_spectra, SkewerJAX-core and this repository into it again"
-    conda run --no-capture-output -n "$ENV" pip install ./external/fake_spectra -e "$CORE" -e ".[dev,notebooks]"
+    echo "$ENV exists: installing SkewerJAX-core and this repository into it again"
+    conda run --no-capture-output -n "$ENV" pip install -e "$CORE" -e ".[dev,notebooks]"
 else
     conda env create -f environment.yml -n "$ENV"
 fi
+
+step "fake_spectra: one build per version (external/builds/)"
+if conda run -n "$ENV" pip show fake_spectra >/dev/null 2>&1; then
+    echo "removing the fake_spectra installed into $ENV itself: the builds of external/builds/ replace it"
+    conda run --no-capture-output -n "$ENV" pip uninstall -y fake_spectra
+fi
+conda run --no-capture-output -n "$ENV" bash scripts/build_fake_spectra.sh
 
 step "the Jupyter kernel $ENV"
 conda run --no-capture-output -n "$ENV" python -m ipykernel install --user --name "$ENV" --display-name "$ENV"

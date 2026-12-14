@@ -1,12 +1,14 @@
-"""The tables of notebooks 3 and 4, as Markdown, from the rows of ``campaign.rows`` (one per configuration, every setup
+"""The tables of notebooks 4 and 5, as Markdown, from the rows of ``campaign.rows`` (one per configuration, every setup
 the mean of its runs along the axes, ``sweeps.aggregate``) or from the records themselves.
 
-* time (notebook 3): ``totals_table``, ``axes_table`` (sweep A: the three axes of every configuration),
+* time (notebook 5): ``totals_table``, ``axes_table`` (sweep A: the three axes of every configuration),
   ``host_device_table``, ``threads_table`` (the CPU sets), ``time_model_table``
   (what the time of SkewerJAX's stages follows: contributions, pixels, bytes read);
 * memory (notebook 4): ``peaks_table``, ``memory_model_table`` (what the memory is made of: the store per cell, the
   output, the rest);
-* the measurements: ``monitor_table`` (what the launcher's monitor saw around the runs of a sweep).
+* the measurements: ``monitor_table`` (what the launcher's monitor saw around the runs of a sweep);
+* two versions of fake_spectra (``versions.FS_VERSIONS``): ``fs_versions_table``, its time, memory and reads and
+  SkewerJAX's speed-ups with each, configuration by configuration.
 """
 
 from __future__ import annotations
@@ -251,4 +253,38 @@ def monitor_table(rows: list) -> str:
                 f"| {row['label']} | {W.SETUP_NAMES[s]}{_flag(row, s)} | {f(m('run_cores_mean'), '.1f')} | {f(m('others_cores_mean'), '.2f')} / {f(m('others_cores_max'), '.1f')} | "
                 f"{f(m('kernel_cores_mean'), '.2f')} | {f(m('min_avail_GB'), '.0f')} | {'' if fr is None else f'{fr / 1000:.2f}'} | {f(m('temp_C_max'), '.0f')} |"
             )
+    return "\n".join(out)
+
+
+def fs_versions_table(rows_ref: list, rows_new: list, per: str, names=("ref", "new")) -> str:
+    """fake_spectra measured with two of its versions on the same configurations (``campaign.rows`` of
+    ``campaign.load_campaign(version)`` for each; the SkewerJAX setups are the same records in both): per configuration,
+    fake_spectra's total, peak anonymous memory and bytes read with each version and the change, and SkewerJAX's
+    speed-ups over each (CPU and GPU). ``names``: the two versions' labels. A configuration missing from either is
+    shown with what is there."""
+    a, b = names
+    out = [
+        f"| {per} | fake_spectra {a} [s] | {b} [s] | change | peak {a} [GB] | {b} [GB] | change | read {a} / {b} [GB] "
+        f"| speed-up CPU {a} → {b} | speed-up GPU {a} → {b} |",
+        "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
+    ]
+    ref = {row["label"]: row for row in rows_ref}
+    for row in rows_new:
+        old = ref.get(row["label"], {"records": {}, "missing": {}})
+        fa, fb = old["records"].get("fake_spectra"), row["records"].get("fake_spectra")
+        ta, tb = (_total(r) if r else None for r in (fa, fb))
+        ma, mb = (r["peak"]["anon_GB"] if r else None for r in (fa, fb))
+        num = lambda x, f: "-" if x is None else f"{x:{f}}"  # noqa: E731
+        chg = lambda x, y: "" if x is None or y is None else f"{(y - x) / x:+.1%}"  # noqa: E731
+
+        def sp(s, fs_rec, t_fs):
+            sj = row["records"].get(s)
+            return "-" if sj is None or fs_rec is None else f"{t_fs / _total(sj):.2f}x"
+
+        rd = " / ".join("-" if r is None else f"{r['read_GB']:.0f}" for r in (fa, fb))
+        out.append(
+            f"| {row['label']} | {num(ta, ',.1f')} | {num(tb, ',.1f')}{_flag(row, 'fake_spectra')} | {chg(ta, tb)} "
+            f"| {num(ma, '.2f')} | {num(mb, '.2f')} | {chg(ma, mb)} | {rd} "
+            f"| {sp('skewerjax_cpu', fa, ta)} → {sp('skewerjax_cpu', fb, tb)} | {sp('skewerjax_gpu', fa, ta)} → {sp('skewerjax_gpu', fb, tb)} |"
+        )
     return "\n".join(out)

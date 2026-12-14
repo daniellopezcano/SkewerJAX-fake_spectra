@@ -11,6 +11,8 @@ grid.
 
 The grids are nested by factors of 3 (``pixel_grids``): the centre of pixel i of grid n is the centre of pixel
 3 i + 1 of grid 3 n, so the finer grid gives the values at the same velocities, without interpolation (``on_grid``).
+
+fake_spectra is the version ``versions.FS_VERSION`` (its build in ``external/builds/``).
 """
 
 from __future__ import annotations
@@ -68,8 +70,11 @@ def run_fake_spectra_grids(snap_base, X, Z, H, nbins, *, lines=FS_LINES, snap: i
     The engine of fake_spectra (``Spectra._do_interpolation_work``, which calls ``_Particle_Interpolate`` with
     ``self.nbins``) is wrapped on the instance so that each file's arrays go through it once per grid; the sums over
     the files are fake_spectra's own (``compute_spectra``: ``result += tresult``, file by file). The pixels of grid n
-    are fake_spectra's: [j, j + 1) v_max / n. The save file goes to a temporary folder removed afterwards."""
-    from fake_spectra.spectra import Spectra
+    are fake_spectra's: [j, j + 1) v_max / n. The save file goes to a temporary folder removed afterwards. fake_spectra
+    is ``versions.FS_VERSION``; ``info`` says which."""
+    from skewerjax_fs.versions import FS_VERSION, FS_VERSIONS, spectra_class
+
+    Spectra = spectra_class()  # the build of FS_VERSION
 
     grids = [int(n) for n in sorted(set(int(n) for n in nbins))]
     cofm = np.column_stack([X, np.zeros_like(X), Z]) / H.code_length_cMpc  # [ckpc/h]
@@ -119,6 +124,8 @@ def run_fake_spectra_grids(snap_base, X, Z, H, nbins, *, lines=FS_LINES, snap: i
         vmax=float(fs.vmax),
         kernel=int(fs.kernel_int),
         tautail=float(fs.tautail),
+        tautail_metals=float(fs.tautail * FS_VERSIONS[FS_VERSION]["metal_tautail_factor"]),  # bee01c8: tautail / 1000
+        fs_version=FS_VERSION,
         seconds=time.perf_counter() - t0,
     )
     return {n: np.stack(out[n]) for n in grids}, info
